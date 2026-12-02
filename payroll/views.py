@@ -71,8 +71,8 @@ class CSVReconciliationAPIView(views.APIView):
             if get_blank_bool:
                 service = CsvReconciliationService(request.user)
                 in_memory_file = service.download_reconciliation(payroll_id)
-                response = Response(headers={'Content-Disposition': 'attachment; filename="reconciliation.csv"'},
-                                    content_type='text/csv')
+                response = Response(headers={'Content-Disposition': 'attachment; filename="reconciliation.xlsx"'},
+                                    content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 response.content = in_memory_file.getvalue()
                 return response
             else:
