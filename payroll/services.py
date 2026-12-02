@@ -1199,23 +1199,13 @@ class CsvReconciliationService:
         # explicitly configured.
         return PayrollConfig.csv_reconciliation_micro_catchment_column or "Micro Catchment"
 
-    @staticmethod
-    def _currency_label():
-        import core
-        from django.core.exceptions import ImproperlyConfigured
-
-        currency = getattr(core, "currency", None)
-        if not currency:
-            raise ImproperlyConfigured("The core currency is not configured.")
-        return str(currency)
-
     @classmethod
     def _withdrawal_fee_header(cls):
-        return f"Withdrawal fee ({cls._currency_label()})"
+        return "Withdrawal fee"
 
     @classmethod
     def _amount_to_pay_header(cls):
-        return f"Amount to pay (gross + fee) ({cls._currency_label()})"
+        return "Amount to pay (gross + fee)"
 
     @classmethod
     def _paid_column(cls):
@@ -1439,10 +1429,16 @@ class CsvReconciliationService:
             cell.fill = header_fill
             cell.protection = Protection(locked=True)
 
+        row_fills = (
+            PatternFill(fill_type="solid", fgColor="A9D18E"),
+            PatternFill(fill_type="solid", fgColor="E2F0D9"),
+        )
         for column_index, column_cells in enumerate(worksheet.columns, start=1):
             header = str(worksheet.cell(row=1, column=column_index).value or "").strip()
             for row in range(2, worksheet.max_row + 1):
-                worksheet.cell(row=row, column=column_index).protection = Protection(
+                cell = worksheet.cell(row=row, column=column_index)
+                cell.fill = row_fills[(row - 2) % len(row_fills)]
+                cell.protection = Protection(
                     locked=header != paid_column,
                 )
             width = max(
