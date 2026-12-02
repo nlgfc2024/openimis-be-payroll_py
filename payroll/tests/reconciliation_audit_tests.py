@@ -43,17 +43,26 @@ class ReconciliationAuditPolicyTests(TestCase):
     def test_reconciliation_workbook_locks_context_and_limits_paid_to_yes_or_no(self):
         paid_column = CsvReconciliationService._paid_column()
         workbook = load_workbook(BytesIO(
-            CsvReconciliationService._reconciliation_workbook(pd.DataFrame([{
-                "Payroll Name": "January payroll",
-                "Account Number": "00123456",
-                paid_column: "",
-            }])).getvalue(),
+            CsvReconciliationService._reconciliation_workbook(pd.DataFrame([
+                {
+                    "Payroll Name": "January payroll",
+                    "Account Number": "00123456",
+                    paid_column: "",
+                },
+                {
+                    "Payroll Name": "February payroll",
+                    "Account Number": "00123457",
+                    paid_column: "",
+                },
+            ])).getvalue(),
         ))
         worksheet = workbook.active
 
         self.assertTrue(worksheet["A2"].protection.locked)
         self.assertTrue(worksheet["B2"].protection.locked)
         self.assertFalse(worksheet["C2"].protection.locked)
+        self.assertTrue(worksheet["A2"].fill.fgColor.rgb.endswith("A9D18E"))
+        self.assertTrue(worksheet["A3"].fill.fgColor.rgb.endswith("E2F0D9"))
         self.assertTrue(worksheet.protection.sheet)
         self.assertEqual(worksheet.freeze_panes, "A2")
         self.assertEqual(len(worksheet.data_validations.dataValidation), 1)
