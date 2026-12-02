@@ -5,6 +5,7 @@ from io import BytesIO
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+from openpyxl import load_workbook
 
 from django.test import TestCase
 from django.core.exceptions import ValidationError
@@ -37,6 +38,29 @@ class ReconciliationAuditPolicyTests(TestCase):
         self.original_blocking = PayrollConfig.csv_reconciliation_blocking_mismatch_reasons
         self.original_warnings = PayrollConfig.csv_reconciliation_warning_mismatch_reasons
         self.original_tolerance = PayrollConfig.csv_reconciliation_amount_tolerance
+
+    def test_reconciliation_workbook_locks_context_and_limits_paid_to_yes_or_no(self):
+        paid_column = CsvReconciliationService._paid_column()
+        workbook = load_workbook(BytesIO(
+            CsvReconciliationService._reconciliation_workbook(pd.DataFrame([{
+                "Payroll Name": "January payroll",
+                "Account Number": "00123456",
+                paid_column: "",
+            }])).getvalue(),
+        ))
+        worksheet = workbook.active
+
+        self.assertTrue(worksheet["A2"].protection.locked)
+        self.assertTrue(worksheet["B2"].protection.locked)
+        self.assertFalse(worksheet["C2"].protection.locked)
+        self.assertTrue(worksheet.protection.sheet)
+        self.assertEqual(worksheet.freeze_panes, "A2")
+        self.assertEqual(len(worksheet.data_validations.dataValidation), 1)
+        self.assertEqual(
+            worksheet.data_validations.dataValidation[0].formula1,
+            f'"{PayrollConfig.csv_reconciliation_paid_yes},'
+            f'{PayrollConfig.csv_reconciliation_paid_no}"',
+        )
 
     def tearDown(self):
         PayrollConfig.csv_reconciliation_blocking_mismatch_reasons = self.original_blocking
@@ -314,7 +338,7 @@ class ReconciliationAuditPolicyTests(TestCase):
                     return_value=(Decimal("2.50"), None),
                 ),
             ):
-                exported = pd.read_csv(BytesIO(
+                exported = pd.read_excel(BytesIO(
                     service.download_reconciliation("standard-id").getvalue()
                 ))
         finally:
@@ -567,7 +591,7 @@ class ReconciliationAuditPolicyTests(TestCase):
             ),
             patch.object(service, "_get_micro_catchment", return_value="Recipient catchment"),
         ):
-            exported = pd.read_csv(BytesIO(
+            exported = pd.read_excel(BytesIO(
                 service.download_reconciliation("consolidated-id").getvalue()
             ))
 
@@ -617,7 +641,7 @@ class ReconciliationAuditPolicyTests(TestCase):
             patch.object(service, "_get_payroll_micro_catchment", return_value=None),
             patch.object(service, "_get_micro_catchment", return_value=None),
         ):
-            exported = pd.read_csv(BytesIO(
+            exported = pd.read_excel(BytesIO(
                 service.download_reconciliation("standard-id").getvalue()
             ), dtype=str)
 
@@ -668,7 +692,7 @@ class ReconciliationAuditPolicyTests(TestCase):
                 patch.object(service, "_get_payroll_micro_catchment", return_value=None),
                 patch.object(service, "_get_micro_catchment", return_value=None),
             ):
-                exported = pd.read_csv(BytesIO(
+                exported = pd.read_excel(BytesIO(
                     service.download_reconciliation("standard-id").getvalue()
                 ))
         finally:
