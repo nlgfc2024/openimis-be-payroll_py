@@ -1527,6 +1527,22 @@ class CsvReconciliationService:
         )
         return micro_catchment.micro_catchment.name if micro_catchment else None
 
+    @staticmethod
+    def _read_reconciliation_dataframe(contents, file_name=""):
+        """Read the downloadable XLSX template or the legacy CSV upload."""
+        try:
+            if str(file_name).lower().endswith(".xlsx"):
+                return pd.read_excel(
+                    BytesIO(contents),
+                    dtype=str,
+                    keep_default_na=False,
+                )
+            return pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False)
+        except Exception as exc:
+            raise ValueError(
+                _("Unable to read reconciliation file: %(error)s") % {"error": str(exc)}
+            ) from exc
+
     @transaction.atomic
     def upload_reconciliation(self, payroll_id, file, upload):
         """Validate and audit an upload without changing payment records.
@@ -1572,10 +1588,10 @@ class CsvReconciliationService:
             upload.save(username=self.user.login_name)
             return BytesIO(contents), upload.error, self._upload_summary(upload)
 
-        try:
-            df = pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False)
-        except Exception as exc:
-            raise ValueError(_("Unable to read CSV file: %(error)s") % {"error": str(exc)})
+        df = self._read_reconciliation_dataframe(
+            contents,
+            getattr(file, "name", ""),
+        )
 
         field_mapping = self._reconciliation_field_mapping()
         self._validate_dataframe(df)
@@ -1977,8 +1993,11 @@ class CsvReconciliationService:
     def download_upload_review(self, upload, contents):
         """Return the uploaded CSV with review outcomes and no payment references."""
         try:
-            df = pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False)
-        except Exception as exc:
+            df = self._read_reconciliation_dataframe(
+                contents,
+                getattr(upload, "file_name", ""),
+            )
+        except ValueError as exc:
             raise ValueError(
                 "Unable to safely hide payment references from this reconciliation review."
             ) from exc

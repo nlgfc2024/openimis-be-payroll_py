@@ -1,9 +1,11 @@
 import csv
 from datetime import date
 from decimal import Decimal
-from io import StringIO
+from io import BytesIO, StringIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import pandas as pd
 
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, TestCase
@@ -33,6 +35,22 @@ class WithdrawalFeeProviderInputTests(SimpleTestCase):
             service._reconciliation_field_mapping()["withdrawal_fee"],
             "Withdrawal fee",
         )
+
+    def test_xlsx_reconciliation_template_can_be_read_for_upload(self):
+        workbook = BytesIO()
+        pd.DataFrame([{"Payroll Name": "January payroll", "Paid": "Yes"}]).to_excel(
+            workbook,
+            index=False,
+        )
+
+        dataframe = CsvReconciliationService._read_reconciliation_dataframe(
+            workbook.getvalue(),
+            "reconciliation.xlsx",
+        )
+
+        self.assertEqual(dataframe.to_dict("records"), [
+            {"Payroll Name": "January payroll", "Paid": "Yes"},
+        ])
 
     def test_create_provider_input_accepts_active_status(self):
         self.assertIn(
