@@ -63,6 +63,9 @@ class ReconciliationAuditPolicyTests(TestCase):
         self.assertTrue(worksheet["A2"].fill.fgColor.rgb.endswith("A9D18E"))
         self.assertTrue(worksheet["A3"].fill.fgColor.rgb.endswith("E2F0D9"))
         self.assertTrue(worksheet.protection.sheet)
+        self.assertFalse(worksheet.protection.autoFilter)
+        self.assertFalse(worksheet.protection.sort)
+        self.assertFalse(worksheet.protection.formatColumns)
         self.assertEqual(worksheet.freeze_panes, "A2")
         self.assertEqual(len(worksheet.data_validations.dataValidation), 1)
         self.assertEqual(

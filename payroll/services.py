@@ -4,9 +4,6 @@ from decimal import Decimal, InvalidOperation
 import pandas as pd
 from io import BytesIO
 from openpyxl import load_workbook
-from openpyxl.styles import Font, PatternFill, Protection
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.datavalidation import DataValidation
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
@@ -17,6 +14,7 @@ from django.db.models import Count, Q, Sum
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
+from core.excel import add_list_validation, format_protected_worksheet
 from core import datetime
 from core.custom_filters import CustomFilterWizardStorage
 from core.models import InteractiveUser
@@ -1419,58 +1417,26 @@ class CsvReconciliationService:
         workbook = load_workbook(output)
         worksheet = workbook.active
         paid_column = cls._paid_column()
-        headers = {
-            str(cell.value or "").strip(): cell.column_letter
-            for cell in worksheet[1]
-        }
-        header_fill = PatternFill(fill_type="solid", fgColor="D9EAD3")
-        for cell in worksheet[1]:
-            cell.font = Font(bold=True)
-            cell.fill = header_fill
-            cell.protection = Protection(locked=True)
-
-        row_fills = (
-            PatternFill(fill_type="solid", fgColor="A9D18E"),
-            PatternFill(fill_type="solid", fgColor="E2F0D9"),
+        paid_column_index = (
+            list(dataframe.columns).index(paid_column) + 1
+            if paid_column in dataframe.columns else None
         )
-        for column_index, column_cells in enumerate(worksheet.columns, start=1):
-            header = str(worksheet.cell(row=1, column=column_index).value or "").strip()
-            for row in range(2, worksheet.max_row + 1):
-                cell = worksheet.cell(row=row, column=column_index)
-                cell.fill = row_fills[(row - 2) % len(row_fills)]
-                cell.protection = Protection(
-                    locked=header != paid_column,
-                )
-            width = max(
-                len(str(cell.value)) if cell.value is not None else 0
-                for cell in column_cells
-            )
-            worksheet.column_dimensions[get_column_letter(column_index)].width = min(
-                max(width + 2, 12), 32,
-            )
-
-        paid_column_letter = headers.get(paid_column)
-        if paid_column_letter:
-            validation = DataValidation(
-                type="list",
-                formula1=(
+        format_protected_worksheet(
+            worksheet,
+            editable_column_indices={paid_column_index} if paid_column_index else set(),
+        )
+        if paid_column_index:
+            add_list_validation(
+                worksheet,
+                paid_column_index,
+                (
                     f'"{PayrollConfig.csv_reconciliation_paid_yes},'
                     f'{PayrollConfig.csv_reconciliation_paid_no}"'
                 ),
                 allow_blank=False,
-                showDropDown=False,
-                showErrorMessage=True,
-                errorStyle="stop",
-                errorTitle="Select payment status",
+                error_title="Select payment status",
                 error="Select Yes or No.",
             )
-            worksheet.add_data_validation(validation)
-            validation.add(
-                f"{paid_column_letter}2:{paid_column_letter}{max(worksheet.max_row, 2)}"
-            )
-        worksheet.freeze_panes = "A2"
-        worksheet.auto_filter.ref = worksheet.dimensions
-        worksheet.protection.sheet = True
 
         output = BytesIO()
         workbook.save(output)
