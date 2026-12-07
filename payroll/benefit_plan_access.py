@@ -5,8 +5,8 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Exists, OuterRef, Q
 from uuid import UUID
 
+from contribution_plan.mixins import benefit_plan_access_control_enabled
 from social_protection.benefit_plan_access import (
-    benefit_plan_access_control_enabled,
     get_accessible_benefit_plan_ids,
     require_benefit_plan_access as require_shared_benefit_plan_access,
 )
