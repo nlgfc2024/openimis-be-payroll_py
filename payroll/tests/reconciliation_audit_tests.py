@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 from openpyxl import load_workbook
 
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.core.exceptions import PermissionDenied, ValidationError
 
@@ -40,24 +41,33 @@ class ReconciliationAuditPolicyTests(TestCase):
         self.original_warnings = PayrollConfig.csv_reconciliation_warning_mismatch_reasons
         self.original_tolerance = PayrollConfig.csv_reconciliation_amount_tolerance
 
-    def test_reconciliation_workbook_locks_context_and_limits_paid_to_yes_or_no(self):
+    def test_reconciliation_workbook_protects_context_and_uses_configured_paid_values(self):
         paid_column = CsvReconciliationService._paid_column()
-        workbook = load_workbook(BytesIO(
-            CsvReconciliationService._reconciliation_workbook(pd.DataFrame([
-                {
-                    "Payroll Name": "January payroll",
-                    "Account Number": "00123456",
-                    paid_column: "",
-                },
-                {
-                    "Payroll Name": "February payroll",
-                    "Account Number": "00123457",
-                    paid_column: "",
-                },
-            ])).getvalue(),
-        ))
+        with (
+            patch.object(PayrollConfig, "csv_reconciliation_paid_yes", "Settled"),
+            patch.object(PayrollConfig, "csv_reconciliation_paid_no", "Unpaid"),
+        ):
+            workbook = load_workbook(BytesIO(
+                CsvReconciliationService._reconciliation_workbook(pd.DataFrame([
+                    {
+                        "Payroll Name": '=HYPERLINK("https://example.test","payroll")',
+                        "Account Number": "00123456",
+                        paid_column: "",
+                    },
+                    {
+                        "Payroll Name": "February payroll",
+                        "Account Number": "00123457",
+                        paid_column: "",
+                    },
+                ])).getvalue(),
+            ))
         worksheet = workbook.active
 
+        self.assertEqual(
+            worksheet["A2"].value,
+            '=HYPERLINK("https://example.test","payroll")',
+        )
+        self.assertEqual(worksheet["A2"].data_type, "s")
         self.assertTrue(worksheet["A2"].protection.locked)
         self.assertTrue(worksheet["B2"].protection.locked)
         self.assertFalse(worksheet["C2"].protection.locked)
@@ -71,8 +81,11 @@ class ReconciliationAuditPolicyTests(TestCase):
         self.assertEqual(len(worksheet.data_validations.dataValidation), 1)
         self.assertEqual(
             worksheet.data_validations.dataValidation[0].formula1,
-            f'"{PayrollConfig.csv_reconciliation_paid_yes},'
-            f'{PayrollConfig.csv_reconciliation_paid_no}"',
+            '"Settled,Unpaid"',
+        )
+        self.assertEqual(
+            worksheet.data_validations.dataValidation[0].error,
+            "Select Settled or Unpaid.",
         )
 
     def tearDown(self):
@@ -1279,16 +1292,23 @@ class ReconciliationPayrollStatusTests(TestCase):
         service = CsvReconciliationService(self.user)
         exported = service.download_reconciliation(payroll.id)
         exported.seek(0)
-        dataframe = pd.read_csv(exported, dtype=str, keep_default_na=False)
+        dataframe = pd.read_excel(exported, dtype=str, keep_default_na=False)
         dataframe[PayrollConfig.csv_reconciliation_paid_extra_field] = (
             PayrollConfig.csv_reconciliation_paid_yes
         )
+        dataframe.loc[len(dataframe)] = {
+            column: "" for column in dataframe.columns
+        }
         submitted = BytesIO()
-        dataframe.to_csv(submitted, index=False)
-        submitted.seek(0)
-        upload = CsvReconciliationUpload(file_name="immediate-reconciliation.csv")
+        dataframe.to_excel(submitted, index=False)
+        file = SimpleUploadedFile(
+            "immediate-reconciliation.xlsx",
+            submitted.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        upload = CsvReconciliationUpload(file_name=file.name)
 
-        _, errors, summary = service.upload_reconciliation(payroll.id, submitted, upload)
+        _, errors, summary = service.upload_reconciliation(payroll.id, file, upload)
 
         upload.refresh_from_db()
         benefit.refresh_from_db()
@@ -1296,6 +1316,7 @@ class ReconciliationPayrollStatusTests(TestCase):
         self.assertIsNone(errors)
         self.assertEqual(summary["status"], CsvReconciliationUpload.Status.SUCCESS)
         self.assertEqual(upload.status, CsvReconciliationUpload.Status.SUCCESS)
+        self.assertEqual(upload.total_records, 1)
         self.assertEqual(benefit.status, BenefitConsumptionStatus.RECONCILED)
         self.assertEqual(payroll.status, PayrollStatus.RECONCILED)
         self.assertFalse(Task.objects.filter(

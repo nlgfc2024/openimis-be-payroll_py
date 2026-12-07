@@ -1334,13 +1334,23 @@ class CsvReconciliationService:
         # explicitly configured.
         return PayrollConfig.csv_reconciliation_micro_catchment_column or "Micro Catchment"
 
+    @staticmethod
+    def _currency_label():
+        import core
+        from django.core.exceptions import ImproperlyConfigured
+
+        currency = getattr(core, "currency", None)
+        if not currency:
+            raise ImproperlyConfigured("The core currency is not configured.")
+        return str(currency)
+
     @classmethod
     def _withdrawal_fee_header(cls):
-        return "Withdrawal fee"
+        return f"Withdrawal fee ({cls._currency_label()})"
 
     @classmethod
     def _amount_to_pay_header(cls):
-        return "Amount to pay (gross + fee)"
+        return f"Amount to pay (gross + fee) ({cls._currency_label()})"
 
     @classmethod
     def _paid_column(cls):
@@ -1553,6 +1563,11 @@ class CsvReconciliationService:
         output.seek(0)
         workbook = load_workbook(output)
         worksheet = workbook.active
+        for row in worksheet.iter_rows(min_row=2):
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.data_type = "s"
+
         paid_column = cls._paid_column()
         paid_column_index = (
             list(dataframe.columns).index(paid_column) + 1
@@ -1572,7 +1587,10 @@ class CsvReconciliationService:
                 ),
                 allow_blank=False,
                 error_title="Select payment status",
-                error="Select Yes or No.",
+                error=(
+                    f"Select {PayrollConfig.csv_reconciliation_paid_yes} or "
+                    f"{PayrollConfig.csv_reconciliation_paid_no}."
+                ),
             )
 
         output = BytesIO()
@@ -1634,12 +1652,25 @@ class CsvReconciliationService:
         """Read the downloadable XLSX template or the legacy CSV upload."""
         try:
             if str(file_name).lower().endswith(".xlsx"):
-                return pd.read_excel(
+                dataframe = pd.read_excel(
                     BytesIO(contents),
                     dtype=str,
                     keep_default_na=False,
                 )
-            return pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False)
+            else:
+                dataframe = pd.read_csv(
+                    BytesIO(contents),
+                    dtype=str,
+                    keep_default_na=False,
+                )
+            non_empty_rows = dataframe.apply(
+                lambda row: any(
+                    not pd.isna(value) and bool(str(value).strip())
+                    for value in row
+                ),
+                axis=1,
+            )
+            return dataframe.loc[non_empty_rows]
         except Exception as exc:
             raise ValueError(
                 _("Unable to read reconciliation file: %(error)s") % {"error": str(exc)}
