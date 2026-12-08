@@ -6,10 +6,17 @@ from django.db.models import Exists, OuterRef, Q
 from uuid import UUID
 
 from social_protection.benefit_plan_access import (
-    benefit_plan_access_control_enabled,
     get_accessible_benefit_plan_ids,
     require_benefit_plan_access as require_shared_benefit_plan_access,
 )
+
+
+def benefit_plan_access_control_enabled():
+    if not apps.is_installed("social_protection"):
+        return False
+    from social_protection.apps import SocialProtectionConfig
+
+    return bool(SocialProtectionConfig.enable_benefit_plan_access_control)
 
 
 def _user(user_or_info):
