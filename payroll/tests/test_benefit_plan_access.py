@@ -6,7 +6,7 @@ from graphene import Schema
 from graphene.test import Client
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from contribution_plan.models import PaymentPlan
 from core.test_helpers import (
@@ -18,6 +18,7 @@ from individual.models import Individual
 from individual.tests.data import service_add_individual_payload
 from invoice.models import Bill
 from payroll.benefit_plan_access import (
+    benefit_plan_access_control_enabled,
     filter_benefit_queryset,
     filter_payroll_queryset,
     get_authorized_payroll,
@@ -52,6 +53,25 @@ from social_protection.apps import SocialProtectionConfig
 from social_protection.models import BenefitPlan, UserBenefitPlanAccess
 from tasks_management.models import Task, TaskExecutor, TaskGroup
 from tasks_management.services import TaskService
+
+
+class PayrollBenefitPlanAccessFlagTests(SimpleTestCase):
+    def test_reads_social_protection_access_control_flag(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                with patch.object(
+                    SocialProtectionConfig,
+                    "enable_benefit_plan_access_control",
+                    enabled,
+                ):
+                    self.assertEqual(benefit_plan_access_control_enabled(), enabled)
+
+    def test_access_control_is_disabled_without_social_protection(self):
+        with patch(
+            "payroll.benefit_plan_access.apps.is_installed",
+            return_value=False,
+        ):
+            self.assertFalse(benefit_plan_access_control_enabled())
 
 
 @override_settings(ROW_SECURITY=False)

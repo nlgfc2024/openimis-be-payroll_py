@@ -15,8 +15,11 @@ from payroll.consolidation import (
 from payroll.models import Payroll, BenefitConsumption, BenefitConsumptionStatus, CsvReconciliationUpload
 from payroll.payments_registry import PaymentMethodStorage
 from payroll.services import PayrollService, CsvReconciliationService
-from payroll.benefit_plan_access import get_authorized_payroll, require_benefit_access
-from contribution_plan.mixins import benefit_plan_access_control_enabled
+from payroll.benefit_plan_access import (
+    benefit_plan_access_control_enabled,
+    get_authorized_payroll,
+    require_benefit_access,
+)
 from payroll.strategies import StrategyOfPaymentInterface
 
 
