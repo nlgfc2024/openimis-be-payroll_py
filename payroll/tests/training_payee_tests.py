@@ -73,9 +73,11 @@ class GroupPayeeSelectionTest(TestCase):
             GroupBeneficiaryProjectEnrollment(group_beneficiary=household, project=project).save(user=cls.user)
         return household, members
 
-    def selected(self, *projects):
+    def selected(self, *projects, tranche=None):
+        plan = payment_plan(self.benefit_plan)
+        plan.json_ext = {"calculation_rule": {"tranche": tranche}}
         enrollments = PayrollService(self.user)._select_group_enrollments_based_on_criteria(
-            project_payroll(*projects), payment_plan(self.benefit_plan))
+            project_payroll(*projects), plan)
         return set(enrollments.values_list("group_beneficiary_id", flat=True))
 
     def test_by_default_households_are_selected_through_their_primary_recipient(self):
@@ -151,6 +153,12 @@ class GroupPayeeSelectionTest(TestCase):
         GroupIndividual.objects.filter(id=members[2].id).update(json_ext={"primary_worker": True})
         with self.assertRaisesMessage(ValidationError, "changed while the payroll was being calculated: PRTP-P."):
             service._assign_group_benefits_to_primary_recipients(None, enrollments, expected)
+
+    def test_a_tranche_one_plan_selects_a_work_project_in_progress(self):
+        household, _ = self.household('PRTP-T', [self.running_work])
+        self.assertEqual(self.selected(self.running_work, tranche="1"), {household.id})
+        self.assertEqual(self.selected(self.running_work, tranche="2"), set())
+        self.assertEqual(self.selected(self.running_work, tranche="null"), set())
 
     @unittest.skipUnless(HAS_PROJECT_TYPE, "needs Project.project_type from the project module")
     def test_trainings_are_selected_whatever_their_status(self):
