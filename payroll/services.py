@@ -388,7 +388,8 @@ class PayrollService(BaseService):
                         if selected_projects and not enrollments_queryset.exists():
                             raise ValidationError(
                                 "No active household beneficiaries are assigned to the selected project, "
-                                "or the project is a work project that is not completed yet. Ensure the "
+                                "or the project is a work project that is not completed yet (only a "
+                                "tranche-one plan pays a project in progress). Ensure the "
                                 "household assignments were saved before creating the payroll."
                             )
                         # The timesheet GROUP strategy creates one benefit per group
@@ -914,10 +915,15 @@ class PayrollService(BaseService):
         return PayrollConfig.group_benefit_payee == GROUP_BENEFIT_PAYEE_PRIMARY_WORKER
 
     @staticmethod
-    def _payable_project_filter(enrollment_model):
-        """WORK projects are paid once COMPLETED. A training is paid whatever its
-        status: its calculation rule decides which status counts."""
+    def _payable_project_filter(enrollment_model, payment_plan=None):
+        """WORK projects are paid once COMPLETED, or also while IN_PROGRESS by a
+        tranche-one plan (``calculation_rule.tranche`` 1), which pays the days already
+        worked. A training is paid whatever its status. In both cases the calculation
+        rule decides what is due."""
         payable = Q(project__status="COMPLETED")
+        parameters = (getattr(payment_plan, "json_ext", None) or {}).get("calculation_rule") or {}
+        if str(parameters.get("tranche") or "").strip() == "1":
+            payable |= Q(project__status="IN_PROGRESS")
         project_model = enrollment_model._meta.get_field("project").related_model
         if any(field.name == "project_type" for field in project_model._meta.get_fields()):
             payable |= Q(project__project_type="TRAINING")
@@ -951,7 +957,7 @@ class PayrollService(BaseService):
                 "group_beneficiary__group__groupindividuals__is_deleted": False,
             }
         enrollments_queryset = enrollment_model.objects.filter(
-            self._payable_project_filter(enrollment_model),
+            self._payable_project_filter(enrollment_model, payment_plan),
             group_beneficiary__benefit_plan_id=payment_plan.benefit_plan.id,
             group_beneficiary__status=BeneficiaryStatus.ACTIVE,
             group_beneficiary__is_deleted=False,
