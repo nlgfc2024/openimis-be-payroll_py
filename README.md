@@ -70,6 +70,15 @@
 - **payroll**: Foreign key to `Payroll`.
 - **mutation**: Foreign key to `MutationLog`.
 
+## Payroll approval and Benefit Plan access
+
+Payroll approval tasks require a task-management version that supports
+`trusted_internal` and task Benefit Plan ownership, including migration
+`0011_task_benefit_plan_ownership`, and the corresponding shared
+social-protection authorization helpers. Deploy these modules together.
+When Benefit Plan access control is enabled, generated benefits are linked to
+their authorized payroll before their bill attachments are created.
+
 ## Digital Means of Payment Configuration
 
 This section details the configuration settings required for integrating with a digital payment gateway. The settings are defined in the application's configuration file (`apps.py`).
