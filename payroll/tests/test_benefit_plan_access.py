@@ -49,6 +49,7 @@ from payroll.services import (
     CsvReconciliationService,
     PayrollService,
 )
+from payroll.tests.data import benefit_consumption_data_test
 from social_protection.apps import SocialProtectionConfig
 from social_protection.models import BenefitPlan, UserBenefitPlanAccess
 from tasks_management.models import Task, TaskExecutor, TaskGroup
@@ -404,6 +405,25 @@ class PayrollBenefitPlanAccessTest(TestCase):
         task = Task.objects.get(id=result["data"]["id"])
         self.assertEqual(task.benefit_plan_id, str(self.upg.id))
         self.assertFalse(task.benefit_plan_is_shared)
+
+    def test_failed_calculation_does_not_link_later_benefits(self):
+        self.assign(self.upg)
+        calculation = MagicMock()
+        calculation.calculate_if_active_for_object.side_effect = RuntimeError("calculation failed")
+        with patch("payroll.services.get_calculation_object", return_value=calculation):
+            with self.assertRaisesRegex(RuntimeError, "calculation failed"):
+                PayrollService(self.user)._generate_benefits(
+                    self.upg_payment_plan, None, None, self.upg_payroll, None,
+                )
+        result = BenefitConsumptionService(self.user).create({
+            **benefit_consumption_data_test,
+            "code": "T07-UNLINKED",
+            "individual_id": self.individual.id,
+        })
+        self.assertTrue(result["success"], result)
+        self.assertFalse(PayrollBenefitConsumption.objects.filter(
+            benefit_id=result["data"]["id"], is_deleted=False,
+        ).exists())
 
     def test_direct_id_relay_service_and_reconciliation_are_denied(self):
         self.assign(self.upg)

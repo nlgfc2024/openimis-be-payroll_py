@@ -1,5 +1,6 @@
 import hashlib
 import logging
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 import pandas as pd
 from io import BytesIO
@@ -7,7 +8,7 @@ from openpyxl import load_workbook
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from simple_history.utils import bulk_create_with_history
 from django.db.models import Count, Exists, OuterRef, Q, Sum
@@ -54,6 +55,7 @@ from payroll.models import (
 from payroll.tasks import send_requests_to_gateway_payment
 from payroll.utils import PayrollNameGenerator
 from payroll.benefit_plan_access import (
+    benefit_plan_access_control_enabled,
     filter_payroll_queryset,
     get_authorized_payroll,
     require_benefit_access,
@@ -73,6 +75,7 @@ from tasks_management.models import Task
 from tasks_management.services import TaskService, _get_std_task_data_payload
 
 logger = logging.getLogger(__name__)
+_benefit_generation_context = ContextVar("payroll_benefit_generation", default=None)
 
 RECONCILIATION_EXPORT_FIELD_MAPPING = {
     "payrollbenefitconsumption__payroll__name": "Payroll Name",
@@ -1068,10 +1071,18 @@ class PayrollService(BaseService):
             calculation_kwargs["beneficiaries_queryset"] = beneficiaries_queryset
         if enrollments_queryset is not None:
             calculation_kwargs["enrollments_queryset"] = enrollments_queryset
-        calculation.calculate_if_active_for_object(
-            payment_plan,
-            **calculation_kwargs,
-        )
+        context = None
+        if benefit_plan_access_control_enabled():
+            # Calculation strategies attach bills before linking benefits to payroll.
+            context = _benefit_generation_context.set((payroll.id, self.user.id))
+        try:
+            calculation.calculate_if_active_for_object(
+                payment_plan,
+                **calculation_kwargs,
+            )
+        finally:
+            if context is not None:
+                _benefit_generation_context.reset(context)
 
     def _snapshot_kyc_payment_details(self, payroll):
         benefits = BenefitConsumption.objects.filter(
@@ -1275,7 +1286,17 @@ class BenefitConsumptionService(BaseService):
     @check_authentication
     @register_service_signal('benefit_consumption_service.create')
     def create(self, obj_data):
-        return super().create(obj_data)
+        with transaction.atomic():
+            result = super().create(obj_data)
+            generation_context = _benefit_generation_context.get()
+            if result.get("success") and generation_context:
+                payroll_id, user_id = generation_context
+                if self.user.id != user_id:
+                    raise PermissionDenied("Benefit generation user does not match payroll user.")
+                PayrollService(self.user).attach_benefit_to_payroll(
+                    payroll_id, result["data"]["id"],
+                )
+            return result
 
     @register_service_signal('benefit_consumption_service.update')
     def update(self, obj_data):
