@@ -224,6 +224,14 @@ class PayrollGQLTestCase(openIMISGraphQLTestCase):
         self.assertEqual(output.get('errors'), None)
         return Payroll.objects.filter(name=name, is_deleted=False).first()
 
+    def test_create_takes_dates_from_payment_cycle(self):
+        payroll = self._create_payroll_with(
+            "Payroll dated by cycle", self.payment_cycle, "2020-01-01", "2020-01-31"
+        )
+        self.assertIsNotNone(payroll)
+        self.assertEqual(str(payroll.date_valid_from)[:10], str(self.payment_cycle.start_date))
+        self.assertEqual(str(payroll.date_valid_to)[:10], str(self.payment_cycle.end_date))
+
     def test_create_rejects_cycle_outside_payment_plan_validity(self):
         early_cycle = PaymentCycle(
             start_date="2022-12-01",
@@ -1037,9 +1045,11 @@ class PayrollGQLTestCase(openIMISGraphQLTestCase):
 
     @classmethod
     def __create_payment_cycle(cls):
+        # Payrolls take their dates from the cycle, so it spans the month the
+        # tests look payrolls up by.
         pc = PaymentCycle(
-            start_date='2023-02-01',
-            end_date='2023-03-01',
+            start_date=cls.date_valid_from,
+            end_date=cls.date_valid_to,
             type=ContentType.objects.get_for_model(BenefitPlan),
             code=str(datetime.now()))
         pc.save(username=cls.user.username)
