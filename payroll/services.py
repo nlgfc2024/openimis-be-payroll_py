@@ -375,7 +375,7 @@ class PayrollService(BaseService):
                 from_failed_invoices_payroll_id = obj_data.pop("from_failed_invoices_payroll_id", None)
                 payment_plan = self._get_payment_plan(obj_data)
                 payment_cycle = self._get_payment_cycle(obj_data)
-                self._validate_payment_cycle_within_plan(payment_plan, payment_cycle)
+                self._apply_payment_cycle_dates(obj_data, payment_plan, payment_cycle)
                 project_names = self._get_project_names(obj_data)
                 if not obj_data.get("name"):
                     obj_data["name"] = self._generate_payroll_name(
@@ -882,10 +882,14 @@ class PayrollService(BaseService):
         return payment_cycle
 
     @staticmethod
-    def _validate_payment_cycle_within_plan(payment_plan, payment_cycle):
+    def _apply_payment_cycle_dates(obj_data, payment_plan, payment_cycle):
         errors = validate_payment_cycle_within_payment_plan(payment_plan, payment_cycle)
         if errors:
             raise ValidationError(errors[0]["message"])
+        # The cycle is the single source of a payroll's period: dates sent by the
+        # client are replaced so the payroll can never disagree with its cycle.
+        obj_data["date_valid_from"] = payment_cycle.start_date
+        obj_data["date_valid_to"] = payment_cycle.end_date
 
     def _get_project_names(self, obj_data):
         json_ext = obj_data.get("json_ext") or {}
