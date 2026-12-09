@@ -28,10 +28,14 @@
 ### Payroll
 - **name**: Name of the payroll.
 - **payment_plan**: Foreign key to `PaymentPlan`.
-- **payment_cycle**: Foreign key to `PaymentCycle`.
+- **payment_cycle**: Foreign key to `PaymentCycle`. Required when creating a payroll; the cycle must
+  fall within the payment plan's validity (`date_valid_from`/`date_valid_to`, open-ended when there is
+  no end date), otherwise creation is rejected.
 - **payment_point**: Foreign key to `PaymentPoint`.
 - **status**: Status of the payroll (uses `PayrollStatus` choices).
 - **payment_method**: Method of payment.
+- **date_valid_from** / **date_valid_to**: Copied from the payment cycle's start and end dates when the
+  payroll (or a consolidated payroll) is created; dates sent by the client are ignored.
 
 ### PayrollBill
 - **payroll**: Foreign key to `Payroll`.
