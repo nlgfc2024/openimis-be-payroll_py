@@ -1,9 +1,11 @@
 import csv
 from datetime import date
 from decimal import Decimal
-from io import StringIO
+from io import BytesIO, StringIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
+
+import pandas as pd
 
 from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase, TestCase
@@ -21,19 +23,38 @@ from payroll.services import (
 
 
 class WithdrawalFeeProviderInputTests(SimpleTestCase):
-    def test_csv_fee_headers_use_the_configured_core_currency(self):
+    def test_csv_fee_headers_include_the_configured_currency(self):
         service = CsvReconciliationService(SimpleNamespace(login_name="tester"))
 
-        with patch("core.currency", "TEST", create=True):
-            self.assertEqual(service._withdrawal_fee_header(), "Withdrawal fee (TEST)")
+        with patch("core.currency", "USD", create=True):
+            self.assertEqual(service._withdrawal_fee_header(), "Withdrawal fee (USD)")
             self.assertEqual(
                 service._amount_to_pay_header(),
-                "Amount to pay (gross + fee) (TEST)",
+                "Amount to pay (gross + fee) (USD)",
             )
             self.assertEqual(
                 service._reconciliation_field_mapping()["withdrawal_fee"],
-                "Withdrawal fee (TEST)",
+                "Withdrawal fee (USD)",
             )
+
+    def test_xlsx_reconciliation_template_can_be_read_for_upload(self):
+        workbook = BytesIO()
+        pd.DataFrame([
+            {"Payroll Name": "January payroll", "Paid": "Yes"},
+            {"Payroll Name": "", "Paid": ""},
+            {"Payroll Name": "February payroll", "Paid": "No"},
+        ]).to_excel(workbook, index=False)
+
+        dataframe = CsvReconciliationService._read_reconciliation_dataframe(
+            workbook.getvalue(),
+            "reconciliation.xlsx",
+        )
+
+        self.assertEqual(dataframe.to_dict("records"), [
+            {"Payroll Name": "January payroll", "Paid": "Yes"},
+            {"Payroll Name": "February payroll", "Paid": "No"},
+        ])
+        self.assertEqual(dataframe.index.tolist(), [0, 2])
 
     def test_create_provider_input_accepts_active_status(self):
         self.assertIn(

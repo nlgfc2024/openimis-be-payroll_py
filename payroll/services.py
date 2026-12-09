@@ -3,6 +3,7 @@ import logging
 from decimal import Decimal, InvalidOperation
 import pandas as pd
 from io import BytesIO
+from openpyxl import load_workbook
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
@@ -13,6 +14,7 @@ from django.db.models import Count, Exists, OuterRef, Q, Sum
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
+from core.excel import add_list_validation, format_protected_worksheet
 from core import datetime
 from core.custom_filters import CustomFilterWizardStorage
 from core.models import InteractiveUser
@@ -1555,9 +1557,52 @@ class CsvReconciliationService:
         )
         df = df.reindex(columns=self._reconciliation_export_columns())
 
-        in_memory_file = BytesIO()
-        df.to_csv(in_memory_file, index=False)
-        return in_memory_file
+        return self._reconciliation_workbook(df)
+
+    @classmethod
+    def _reconciliation_workbook(cls, dataframe):
+        """Return the protected XLSX reconciliation workbook for any payroll type."""
+        output = BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            dataframe.to_excel(writer, index=False, sheet_name="Reconciliation")
+
+        output.seek(0)
+        workbook = load_workbook(output)
+        worksheet = workbook.active
+        for row in worksheet.iter_rows(min_row=2):
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.data_type = "s"
+
+        paid_column = cls._paid_column()
+        paid_column_index = (
+            list(dataframe.columns).index(paid_column) + 1
+            if paid_column in dataframe.columns else None
+        )
+        format_protected_worksheet(
+            worksheet,
+            editable_column_indices={paid_column_index} if paid_column_index else set(),
+        )
+        if paid_column_index:
+            add_list_validation(
+                worksheet,
+                paid_column_index,
+                (
+                    f'"{PayrollConfig.csv_reconciliation_paid_yes},'
+                    f'{PayrollConfig.csv_reconciliation_paid_no}"'
+                ),
+                allow_blank=False,
+                error_title="Select payment status",
+                error=(
+                    f"Select {PayrollConfig.csv_reconciliation_paid_yes} or "
+                    f"{PayrollConfig.csv_reconciliation_paid_no}."
+                ),
+            )
+
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        return output
 
     @staticmethod
     def _get_payroll_micro_catchment(payroll):
@@ -1608,6 +1653,35 @@ class CsvReconciliationService:
         )
         return micro_catchment.micro_catchment.name if micro_catchment else None
 
+    @staticmethod
+    def _read_reconciliation_dataframe(contents, file_name=""):
+        """Read the downloadable XLSX template or the legacy CSV upload."""
+        try:
+            if str(file_name).lower().endswith(".xlsx"):
+                dataframe = pd.read_excel(
+                    BytesIO(contents),
+                    dtype=str,
+                    keep_default_na=False,
+                )
+            else:
+                dataframe = pd.read_csv(
+                    BytesIO(contents),
+                    dtype=str,
+                    keep_default_na=False,
+                )
+            non_empty_rows = dataframe.apply(
+                lambda row: any(
+                    not pd.isna(value) and bool(str(value).strip())
+                    for value in row
+                ),
+                axis=1,
+            )
+            return dataframe.loc[non_empty_rows]
+        except Exception as exc:
+            raise ValueError(
+                _("Unable to read reconciliation file: %(error)s") % {"error": str(exc)}
+            ) from exc
+
     @transaction.atomic
     def upload_reconciliation(self, payroll_id, file, upload):
         """Validate and audit a reconciliation upload before review or application."""
@@ -1648,10 +1722,10 @@ class CsvReconciliationService:
             upload.save(username=self.user.login_name)
             return BytesIO(contents), upload.error, self._upload_summary(upload)
 
-        try:
-            df = pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False)
-        except Exception as exc:
-            raise ValueError(_("Unable to read CSV file: %(error)s") % {"error": str(exc)})
+        df = self._read_reconciliation_dataframe(
+            contents,
+            getattr(file, "name", ""),
+        )
 
         field_mapping = self._reconciliation_field_mapping()
         self._validate_dataframe(df)
@@ -2065,8 +2139,11 @@ class CsvReconciliationService:
         """Return the uploaded CSV with review outcomes and no payment references."""
         get_authorized_payroll(self.user, upload.payroll_id)
         try:
-            df = pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False)
-        except Exception as exc:
+            df = self._read_reconciliation_dataframe(
+                contents,
+                getattr(upload, "file_name", ""),
+            )
+        except ValueError as exc:
             raise ValueError(
                 "Unable to safely hide payment references from this reconciliation review."
             ) from exc
