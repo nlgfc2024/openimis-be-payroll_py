@@ -659,7 +659,16 @@ class PayrollService(BaseService):
             if suffix.isdigit():
                 used_sequences.append(int(suffix))
         sequence = max(used_sequences, default=0) + 1
+        # All sources share one cycle (checked above); the consolidated payroll
+        # covers that cycle's period, like any other payroll.
+        cycle_dates = {}
+        if first.payment_cycle:
+            cycle_dates = {
+                "date_valid_from": first.payment_cycle.start_date,
+                "date_valid_to": first.payment_cycle.end_date,
+            }
         payroll = Payroll(
+            **cycle_dates,
             name=f"{name_base}-{sequence:03d}", payment_plan=first.payment_plan,
             payment_cycle=first.payment_cycle, payment_point=first.payment_point,
             payment_method=first.payment_method, status=PayrollStatus.PENDING_APPROVAL,

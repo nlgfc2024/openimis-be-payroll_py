@@ -641,6 +641,18 @@ class PayrollGQLTestCase(openIMISGraphQLTestCase):
                 self.district.uuid, self.benefit_plan.id, [second_source.id],
             )
 
+    def test_consolidated_payroll_takes_dates_from_payment_cycle(self):
+        source = self._create_consolidation_source("Consolidation dates source")
+        self._attach_benefit(source)
+        with patch("payroll.services.TaskService") as task_service:
+            task_service.return_value.create.return_value = {"success": True}
+            consolidated = PayrollService(self.user).create_consolidated_payroll(
+                self.district.uuid, self.benefit_plan.id, [source.id],
+            )
+        consolidated.refresh_from_db()
+        self.assertEqual(str(consolidated.date_valid_from)[:10], str(self.payment_cycle.start_date))
+        self.assertEqual(str(consolidated.date_valid_to)[:10], str(self.payment_cycle.end_date))
+
     def test_consolidated_creation_rejects_duplicate_recipients(self):
         source_a = self._create_consolidation_source("Duplicate recipient source A")
         source_b = self._create_consolidation_source("Duplicate recipient source B")
