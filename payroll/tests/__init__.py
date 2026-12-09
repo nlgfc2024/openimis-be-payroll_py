@@ -12,3 +12,4 @@ from payroll.tests.training_payee_tests import (
     GroupPayeeSelectionTest,
     IndividualPayeeSelectionTest,
 )
+from payroll.tests.payment_cycle_validity_tests import PaymentCycleWithinPaymentPlanTest
