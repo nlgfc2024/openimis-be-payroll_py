@@ -205,6 +205,38 @@ class PayrollGQLTestCase(openIMISGraphQLTestCase):
         payroll = self.create_payroll_no_json_ext(self.name)
         self.assertIsNotNone(payroll)
 
+    def _create_payroll_with(self, name, payment_cycle, date_valid_from, date_valid_to):
+        variables = {
+            "name": name,
+            "paymentCycleId": str(payment_cycle.id),
+            "paymentPlanId": str(self.payment_plan.id),
+            "paymentPointId": str(self.payment_point.id),
+            "paymentMethod": self.payment_method,
+            "status": self.status,
+            "dateValidFrom": date_valid_from,
+            "dateValidTo": date_valid_to,
+            "jsonExt": self.json_ext_able_bodied_true,
+            "clientMutationId": str(uuid.uuid4()),
+        }
+        output = self.gql_client.execute(
+            gql_payroll_create, context=self.gql_context.get_request(), variable_values=variables
+        )
+        self.assertEqual(output.get('errors'), None)
+        return Payroll.objects.filter(name=name, is_deleted=False).first()
+
+    def test_create_rejects_cycle_outside_payment_plan_validity(self):
+        early_cycle = PaymentCycle(
+            start_date="2022-12-01",
+            end_date="2022-12-31",
+            type=ContentType.objects.get_for_model(BenefitPlan),
+            code=str(uuid.uuid4()),
+        )
+        early_cycle.save(username=self.user.username)
+        payroll = self._create_payroll_with(
+            "Payroll before plan validity", early_cycle, "2022-12-01", "2022-12-31"
+        )
+        self.assertIsNone(payroll)
+
     def test_create_full(self):
         payroll = self.create_payroll(self.name, self.json_ext_able_bodied_true)
         self.assertIsNotNone(payroll)
@@ -988,6 +1020,8 @@ class PayrollGQLTestCase(openIMISGraphQLTestCase):
             'name': "Example Payment Plan",
             'benefit_plan': benefit_plan,
             'periodicity': 1,
+            # Valid well before the test cycles: a payroll's cycle must fall within its plan's validity.
+            'date_valid_from': datetime(2023, 1, 1),
             'calculation': "32d96b58-898a-460a-b357-5fd4b95cd87c",
             'json_ext': {
                 'calculation_rule': {

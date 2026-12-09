@@ -1,3 +1,5 @@
+import datetime
+
 from django.core.exceptions import ValidationError
 from django.utils.translation import gettext as _
 
@@ -47,6 +49,39 @@ def validate_payroll(data):
         *validate_payroll_unique_name(data, uuid=None),
         *validate_not_empty_field(data, 'name')
     ]
+
+
+def validate_payment_cycle_within_payment_plan(payment_plan, payment_cycle):
+    """A payroll's cycle must fall inside its payment plan's validity.
+
+    The payroll takes its dates from the cycle, so this is what keeps a payroll
+    from covering a period the plan is not valid for. A plan without an end
+    date is open-ended.
+    """
+    plan_from = _as_date(payment_plan.date_valid_from)
+    plan_to = _as_date(payment_plan.date_valid_to)
+    starts_too_early = plan_from and _as_date(payment_cycle.start_date) < plan_from
+    ends_too_late = plan_to and _as_date(payment_cycle.end_date) > plan_to
+    if not (starts_too_early or ends_too_late):
+        return []
+    plan_validity = f"{plan_from} to {plan_to}" if plan_to else f"from {plan_from}"
+    return [{"message": _(
+        "Payment cycle %(cycle)s (%(start)s to %(end)s) is outside the payment plan's validity "
+        "(%(validity)s). Choose a cycle within the plan's validity."
+    ) % {
+        "cycle": getattr(payment_cycle, "name", None) or payment_cycle.code,
+        "start": _as_date(payment_cycle.start_date),
+        "end": _as_date(payment_cycle.end_date),
+        "validity": plan_validity,
+    }}]
+
+
+def _as_date(value):
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, str):
+        return datetime.date.fromisoformat(value[:10])
+    return value
 
 
 def are_bills_in_data(data):
