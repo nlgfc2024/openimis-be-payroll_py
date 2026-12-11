@@ -35,7 +35,8 @@ from core.test_helpers import LogInHelper, create_test_role
 from core.models.openimis_graphql_test_case import openIMISGraphQLTestCase, BaseTestContext
 from payroll.schema import Query, Mutation
 from location.test_helpers import create_test_location
-from social_protection.models import BenefitPlan, Beneficiary, BeneficiaryStatus
+from social_protection.apps import SocialProtectionConfig
+from social_protection.models import BenefitPlan, Beneficiary, BeneficiaryStatus, UserBenefitPlanAccess
 from project_social_protection.models import BeneficiaryProjectEnrollment, ProjectStatus
 from social_protection.tests.data import service_add_payload
 from project_social_protection.tests.test_helpers import create_project
@@ -271,6 +272,30 @@ class PayrollGQLTestCase(openIMISGraphQLTestCase):
     def test_create_full(self):
         payroll = self.create_payroll(self.name, self.json_ext_able_bodied_true)
         self.assertIsNotNone(payroll)
+
+    def test_create_with_benefit_plan_access_creates_owned_approval_task(self):
+        UserBenefitPlanAccess(user=self.user, benefit_plan=self.benefit_plan).save(user=self.user)
+        with patch.object(SocialProtectionConfig, "enable_benefit_plan_access_control", True):
+            payroll = self.create_payroll_no_json_ext(self.name)
+            self.assertIsNotNone(payroll)
+            task = Task.objects.get(source="payroll", entity_id=str(payroll.id))
+            self.assertEqual(task.benefit_plan_id, str(self.benefit_plan.id))
+            benefit_ids = PayrollBenefitConsumption.objects.filter(
+                payroll=payroll, is_deleted=False,
+            ).values_list("benefit_id", flat=True)
+            self.assertTrue(benefit_ids.exists())
+            self.assertTrue(BenefitAttachment.objects.filter(benefit_id__in=benefit_ids).exists())
+
+    def test_task_creation_failure_rolls_back_generated_benefits(self):
+        UserBenefitPlanAccess(user=self.user, benefit_plan=self.benefit_plan).save(user=self.user)
+        benefit_count = BenefitConsumption.objects.count()
+        with patch.object(SocialProtectionConfig, "enable_benefit_plan_access_control", True), \
+                patch("payroll.services.TaskService.create", return_value={
+                    "success": False, "error": "task creation failed",
+                }):
+            payroll = self.create_payroll_no_json_ext(self.name)
+        self.assertIsNone(payroll)
+        self.assertEqual(BenefitConsumption.objects.count(), benefit_count)
 
     def test_create_with_project_filter(self):
         json_ext = json.dumps({

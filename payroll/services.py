@@ -1,18 +1,21 @@
 import hashlib
 import logging
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 import pandas as pd
 from io import BytesIO
+from openpyxl import load_workbook
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from simple_history.utils import bulk_create_with_history
 from django.db.models import Count, Exists, OuterRef, Q, Sum
 from django.utils import timezone
 from django.utils.translation import gettext as _
 
+from core.excel import add_list_validation, format_protected_worksheet
 from core import datetime
 from core.custom_filters import CustomFilterWizardStorage
 from core.models import InteractiveUser
@@ -52,6 +55,7 @@ from payroll.models import (
 from payroll.tasks import send_requests_to_gateway_payment
 from payroll.utils import PayrollNameGenerator
 from payroll.benefit_plan_access import (
+    benefit_plan_access_control_enabled,
     filter_payroll_queryset,
     get_authorized_payroll,
     require_benefit_access,
@@ -77,6 +81,7 @@ from tasks_management.models import Task
 from tasks_management.services import TaskService, _get_std_task_data_payload
 
 logger = logging.getLogger(__name__)
+_benefit_generation_context = ContextVar("payroll_benefit_generation", default=None)
 
 RECONCILIATION_EXPORT_FIELD_MAPPING = {
     "payrollbenefitconsumption__payroll__name": "Payroll Name",
@@ -395,7 +400,8 @@ class PayrollService(BaseService):
                         if selected_projects and not enrollments_queryset.exists():
                             raise ValidationError(
                                 "No active household beneficiaries are assigned to the selected project, "
-                                "or the project is a work project that is not completed yet. Ensure the "
+                                "or the project is a work project that is not completed yet (only a "
+                                "tranche-one plan pays a project in progress). Ensure the "
                                 "household assignments were saved before creating the payroll."
                             )
                         # The timesheet GROUP strategy creates one benefit per group
@@ -945,10 +951,15 @@ class PayrollService(BaseService):
         return PayrollConfig.group_benefit_payee == GROUP_BENEFIT_PAYEE_PRIMARY_WORKER
 
     @staticmethod
-    def _payable_project_filter(enrollment_model):
-        """WORK projects are paid once COMPLETED. A training is paid whatever its
-        status: its calculation rule decides which status counts."""
+    def _payable_project_filter(enrollment_model, payment_plan=None):
+        """WORK projects are paid once COMPLETED, or also while IN_PROGRESS by a
+        tranche-one plan (``calculation_rule.tranche`` 1), which pays the days already
+        worked. A training is paid whatever its status. In both cases the calculation
+        rule decides what is due."""
         payable = Q(project__status="COMPLETED")
+        parameters = (getattr(payment_plan, "json_ext", None) or {}).get("calculation_rule") or {}
+        if str(parameters.get("tranche") or "").strip() == "1":
+            payable |= Q(project__status="IN_PROGRESS")
         project_model = enrollment_model._meta.get_field("project").related_model
         if any(field.name == "project_type" for field in project_model._meta.get_fields()):
             payable |= Q(project__project_type="TRAINING")
@@ -982,7 +993,7 @@ class PayrollService(BaseService):
                 "group_beneficiary__group__groupindividuals__is_deleted": False,
             }
         enrollments_queryset = enrollment_model.objects.filter(
-            self._payable_project_filter(enrollment_model),
+            self._payable_project_filter(enrollment_model, payment_plan),
             group_beneficiary__benefit_plan_id=payment_plan.benefit_plan.id,
             group_beneficiary__status=BeneficiaryStatus.ACTIVE,
             group_beneficiary__is_deleted=False,
@@ -1091,10 +1102,18 @@ class PayrollService(BaseService):
             calculation_kwargs["beneficiaries_queryset"] = beneficiaries_queryset
         if enrollments_queryset is not None:
             calculation_kwargs["enrollments_queryset"] = enrollments_queryset
-        calculation.calculate_if_active_for_object(
-            payment_plan,
-            **calculation_kwargs,
-        )
+        context = None
+        if benefit_plan_access_control_enabled():
+            # Calculation strategies attach bills before linking benefits to payroll.
+            context = _benefit_generation_context.set((payroll.id, self.user.id))
+        try:
+            calculation.calculate_if_active_for_object(
+                payment_plan,
+                **calculation_kwargs,
+            )
+        finally:
+            if context is not None:
+                _benefit_generation_context.reset(context)
 
     def _snapshot_kyc_payment_details(self, payroll):
         benefits = BenefitConsumption.objects.filter(
@@ -1298,7 +1317,17 @@ class BenefitConsumptionService(BaseService):
     @check_authentication
     @register_service_signal('benefit_consumption_service.create')
     def create(self, obj_data):
-        return super().create(obj_data)
+        with transaction.atomic():
+            result = super().create(obj_data)
+            generation_context = _benefit_generation_context.get()
+            if result.get("success") and generation_context:
+                payroll_id, user_id = generation_context
+                if self.user.id != user_id:
+                    raise PermissionDenied("Benefit generation user does not match payroll user.")
+                PayrollService(self.user).attach_benefit_to_payroll(
+                    payroll_id, result["data"]["id"],
+                )
+            return result
 
     @register_service_signal('benefit_consumption_service.update')
     def update(self, obj_data):
@@ -1580,9 +1609,52 @@ class CsvReconciliationService:
         )
         df = df.reindex(columns=self._reconciliation_export_columns())
 
-        in_memory_file = BytesIO()
-        df.to_csv(in_memory_file, index=False)
-        return in_memory_file
+        return self._reconciliation_workbook(df)
+
+    @classmethod
+    def _reconciliation_workbook(cls, dataframe):
+        """Return the protected XLSX reconciliation workbook for any payroll type."""
+        output = BytesIO()
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            dataframe.to_excel(writer, index=False, sheet_name="Reconciliation")
+
+        output.seek(0)
+        workbook = load_workbook(output)
+        worksheet = workbook.active
+        for row in worksheet.iter_rows(min_row=2):
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.data_type = "s"
+
+        paid_column = cls._paid_column()
+        paid_column_index = (
+            list(dataframe.columns).index(paid_column) + 1
+            if paid_column in dataframe.columns else None
+        )
+        format_protected_worksheet(
+            worksheet,
+            editable_column_indices={paid_column_index} if paid_column_index else set(),
+        )
+        if paid_column_index:
+            add_list_validation(
+                worksheet,
+                paid_column_index,
+                (
+                    f'"{PayrollConfig.csv_reconciliation_paid_yes},'
+                    f'{PayrollConfig.csv_reconciliation_paid_no}"'
+                ),
+                allow_blank=False,
+                error_title="Select payment status",
+                error=(
+                    f"Select {PayrollConfig.csv_reconciliation_paid_yes} or "
+                    f"{PayrollConfig.csv_reconciliation_paid_no}."
+                ),
+            )
+
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        return output
 
     @staticmethod
     def _get_payroll_micro_catchment(payroll):
@@ -1633,6 +1705,35 @@ class CsvReconciliationService:
         )
         return micro_catchment.micro_catchment.name if micro_catchment else None
 
+    @staticmethod
+    def _read_reconciliation_dataframe(contents, file_name=""):
+        """Read the downloadable XLSX template or the legacy CSV upload."""
+        try:
+            if str(file_name).lower().endswith(".xlsx"):
+                dataframe = pd.read_excel(
+                    BytesIO(contents),
+                    dtype=str,
+                    keep_default_na=False,
+                )
+            else:
+                dataframe = pd.read_csv(
+                    BytesIO(contents),
+                    dtype=str,
+                    keep_default_na=False,
+                )
+            non_empty_rows = dataframe.apply(
+                lambda row: any(
+                    not pd.isna(value) and bool(str(value).strip())
+                    for value in row
+                ),
+                axis=1,
+            )
+            return dataframe.loc[non_empty_rows]
+        except Exception as exc:
+            raise ValueError(
+                _("Unable to read reconciliation file: %(error)s") % {"error": str(exc)}
+            ) from exc
+
     @transaction.atomic
     def upload_reconciliation(self, payroll_id, file, upload):
         """Validate and audit a reconciliation upload before review or application."""
@@ -1673,10 +1774,10 @@ class CsvReconciliationService:
             upload.save(username=self.user.login_name)
             return BytesIO(contents), upload.error, self._upload_summary(upload)
 
-        try:
-            df = pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False)
-        except Exception as exc:
-            raise ValueError(_("Unable to read CSV file: %(error)s") % {"error": str(exc)})
+        df = self._read_reconciliation_dataframe(
+            contents,
+            getattr(file, "name", ""),
+        )
 
         field_mapping = self._reconciliation_field_mapping()
         self._validate_dataframe(df)
@@ -2090,8 +2191,11 @@ class CsvReconciliationService:
         """Return the uploaded CSV with review outcomes and no payment references."""
         get_authorized_payroll(self.user, upload.payroll_id)
         try:
-            df = pd.read_csv(BytesIO(contents), dtype=str, keep_default_na=False)
-        except Exception as exc:
+            df = self._read_reconciliation_dataframe(
+                contents,
+                getattr(upload, "file_name", ""),
+            )
+        except ValueError as exc:
             raise ValueError(
                 "Unable to safely hide payment references from this reconciliation review."
             ) from exc
