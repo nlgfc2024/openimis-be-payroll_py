@@ -248,3 +248,41 @@ class PrimaryRecipientFilterTests(SimpleTestCase):
             payrollbenefitconsumption__payroll=payroll,
             is_deleted=False,
         )
+
+
+class LeftOutRecordTests(SimpleTestCase):
+    """The payroll keeps who its calculation left out, and why."""
+
+    def generate(self, result, json_ext=None):
+        payroll = MagicMock(id="payroll-id", json_ext=json_ext)
+        calculation = MagicMock()
+        calculation.calculate_if_active_for_object.return_value = result
+        with patch("payroll.services.get_calculation_object", return_value=calculation):
+            PayrollService(SimpleNamespace(id="user-id", login_name="officer"))._generate_benefits(
+                SimpleNamespace(calculation="calculation-id"), "2026-10-01", "2026-10-31", payroll,
+                SimpleNamespace(id="cycle-id"), enrollments_queryset=MagicMock(),
+            )
+        return payroll
+
+    def test_the_left_out_entries_are_kept_with_the_filter_criteria(self):
+        item = {"enrollment_id": "e1", "beneficiary": "Jane Banda", "project": "Road A",
+                "reason": "tranche one is not reconciled yet"}
+        payroll = self.generate({"message": "done", "left_out": [item]}, {"filter_criteria": {"project_ids": ["p"]}})
+        self.assertEqual(payroll.json_ext, {
+            "filter_criteria": {"project_ids": ["p"]},
+            "left_out": {"count": 1, "items": [item]},
+        })
+        payroll.save.assert_called_once_with(username="officer")
+
+    def test_only_the_first_entries_are_kept_but_all_are_counted(self):
+        items = [{"enrollment_id": str(number)} for number in range(1005)]
+        payroll = self.generate({"left_out": items})
+        self.assertEqual(payroll.json_ext["left_out"]["count"], 1005)
+        self.assertEqual(payroll.json_ext["left_out"]["items"], items[:1000])
+
+    def test_a_payroll_with_nobody_left_out_is_not_changed(self):
+        for result in ({"message": "done", "left_out": []}, "done", None):
+            with self.subTest(result=result):
+                payroll = self.generate(result, {"filter_criteria": {}})
+                self.assertEqual(payroll.json_ext, {"filter_criteria": {}})
+                payroll.save.assert_not_called()
