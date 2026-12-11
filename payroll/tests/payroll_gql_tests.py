@@ -224,13 +224,37 @@ class PayrollGQLTestCase(openIMISGraphQLTestCase):
         self.assertEqual(output.get('errors'), None)
         return Payroll.objects.filter(name=name, is_deleted=False).first()
 
-    def test_create_takes_dates_from_payment_cycle(self):
-        payroll = self._create_payroll_with(
-            "Payroll dated by cycle", self.payment_cycle, "2020-01-01", "2020-01-31"
-        )
+    def _cycle_day(self, day):
+        return str(self.payment_cycle.start_date)[:8] + "%02d" % day
+
+    def test_create_defaults_dates_to_payment_cycle(self):
+        payroll = self._create_payroll_with("Payroll dated by cycle", self.payment_cycle, None, None)
         self.assertIsNotNone(payroll)
         self.assertEqual(str(payroll.date_valid_from)[:10], str(self.payment_cycle.start_date))
         self.assertEqual(str(payroll.date_valid_to)[:10], str(self.payment_cycle.end_date))
+
+    def test_create_keeps_dates_within_payment_cycle(self):
+        payroll = self._create_payroll_with(
+            "Payroll within cycle", self.payment_cycle, self._cycle_day(2), self._cycle_day(27)
+        )
+        self.assertIsNotNone(payroll)
+        self.assertEqual(str(payroll.date_valid_from)[:10], self._cycle_day(2))
+        self.assertEqual(str(payroll.date_valid_to)[:10], self._cycle_day(27))
+
+    def test_create_rejects_dates_outside_payment_cycle(self):
+        cycle_start, cycle_end = str(self.payment_cycle.start_date)[:10], str(self.payment_cycle.end_date)[:10]
+        day_before = str(date.fromisoformat(cycle_start) - timedelta(days=1))
+        day_after = str(date.fromisoformat(cycle_end) + timedelta(days=1))
+        cases = {
+            "starts before the cycle": (day_before, cycle_end),
+            "ends after the cycle": (cycle_start, day_after),
+            "ends before it starts": (self._cycle_day(20), self._cycle_day(10)),
+        }
+        for label, (date_from, date_to) in cases.items():
+            with self.subTest(label):
+                self.assertIsNone(self._create_payroll_with(
+                    "Payroll that %s" % label, self.payment_cycle, date_from, date_to
+                ))
 
     def test_create_rejects_cycle_outside_payment_plan_validity(self):
         early_cycle = PaymentCycle(

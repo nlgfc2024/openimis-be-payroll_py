@@ -76,6 +76,25 @@ def validate_payment_cycle_within_payment_plan(payment_plan, payment_cycle):
     }}]
 
 
+def validate_payroll_dates_within_payment_cycle(date_valid_from, date_valid_to, payment_cycle):
+    """A payroll's period must lie within its payment cycle and must not end before it starts."""
+    date_from, date_to = _as_date(date_valid_from), _as_date(date_valid_to)
+    cycle_start, cycle_end = _as_date(payment_cycle.start_date), _as_date(payment_cycle.end_date)
+    cycle = getattr(payment_cycle, "name", None) or payment_cycle.code
+    errors = []
+    if date_from < cycle_start:
+        errors.append({"message": _(
+            "The payroll start date %(date)s is before the start of payment cycle %(cycle)s (%(start)s)."
+        ) % {"date": date_from, "cycle": cycle, "start": cycle_start}})
+    if date_to > cycle_end:
+        errors.append({"message": _(
+            "The payroll end date %(date)s is after the end of payment cycle %(cycle)s (%(end)s)."
+        ) % {"date": date_to, "cycle": cycle, "end": cycle_end}})
+    if date_to < date_from:
+        errors.append({"message": _("The payroll end date must be on or after its start date.")})
+    return errors
+
+
 def _as_date(value):
     if isinstance(value, datetime.datetime):
         return value.date()

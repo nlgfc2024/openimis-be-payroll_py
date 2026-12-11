@@ -34,8 +34,10 @@
 - **payment_point**: Foreign key to `PaymentPoint`.
 - **status**: Status of the payroll (uses `PayrollStatus` choices).
 - **payment_method**: Method of payment.
-- **date_valid_from** / **date_valid_to**: Copied from the payment cycle's start and end dates when the
-  payroll (or a consolidated payroll) is created; dates sent by the client are ignored.
+- **date_valid_from** / **date_valid_to**: Default to the payment cycle's start and end dates when the
+  payroll is created. Dates sent by the client are kept if they fall within the cycle (the start not
+  before the cycle's start, the end not after the cycle's end, and the end not before the start);
+  otherwise creation is rejected. A consolidated payroll takes its cycle's dates.
 
 ### PayrollBill
 - **payroll**: Foreign key to `Payroll`.

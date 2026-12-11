@@ -69,6 +69,7 @@ from payroll.validation import (
     PaymentPointValidation,
     PayrollValidation,
     validate_payment_cycle_within_payment_plan,
+    validate_payroll_dates_within_payment_cycle,
 )
 from calculation.services import get_calculation_object
 from core.services.utils import output_exception, check_authentication
@@ -901,10 +902,15 @@ class PayrollService(BaseService):
         errors = validate_payment_cycle_within_payment_plan(payment_plan, payment_cycle)
         if errors:
             raise ValidationError(errors[0]["message"])
-        # The cycle is the single source of a payroll's period: dates sent by the
-        # client are replaced so the payroll can never disagree with its cycle.
-        obj_data["date_valid_from"] = payment_cycle.start_date
-        obj_data["date_valid_to"] = payment_cycle.end_date
+        # The cycle's dates are the default; dates sent by the client may narrow
+        # the period but must stay within the cycle.
+        date_valid_from = obj_data.get("date_valid_from") or payment_cycle.start_date
+        date_valid_to = obj_data.get("date_valid_to") or payment_cycle.end_date
+        errors = validate_payroll_dates_within_payment_cycle(date_valid_from, date_valid_to, payment_cycle)
+        if errors:
+            raise ValidationError(" ".join(error["message"] for error in errors))
+        obj_data["date_valid_from"] = date_valid_from
+        obj_data["date_valid_to"] = date_valid_to
 
     def _get_project_names(self, obj_data):
         json_ext = obj_data.get("json_ext") or {}
