@@ -366,6 +366,12 @@ class PaymentPointService(BaseService):
         return super().delete(obj_data)
 
 
+# Payroll json_ext key for the beneficiaries its calculation left out.
+LEFT_OUT_KEY = "left_out"
+# The most left-out entries a payroll keeps: payroll lists read json_ext.
+LEFT_OUT_LIMIT = 1000
+
+
 class PayrollService(BaseService):
     OBJECT_TYPE = Payroll
 
@@ -1107,13 +1113,31 @@ class PayrollService(BaseService):
             # Calculation strategies attach bills before linking benefits to payroll.
             context = _benefit_generation_context.set((payroll.id, self.user.id))
         try:
-            calculation.calculate_if_active_for_object(
+            result = calculation.calculate_if_active_for_object(
                 payment_plan,
                 **calculation_kwargs,
             )
         finally:
             if context is not None:
                 _benefit_generation_context.reset(context)
+        self._record_left_out(payroll, result)
+
+    def _record_left_out(self, payroll, result):
+        """Keep on the payroll the beneficiaries its calculation left out, and why.
+
+        A calculation may return ``{"left_out": [{...}, ...]}`` (the timesheet rule
+        does). The payroll keeps the count and the first LEFT_OUT_LIMIT entries as
+        ``json_ext["left_out"] = {"count": n, "items": [...]}``; with nothing left out
+        the payroll is not changed.
+        """
+        left_out = result.get("left_out") if isinstance(result, dict) else None
+        if not isinstance(left_out, list) or not left_out:
+            return
+        payroll.json_ext = {
+            **(payroll.json_ext or {}),
+            LEFT_OUT_KEY: {"count": len(left_out), "items": left_out[:LEFT_OUT_LIMIT]},
+        }
+        payroll.save(username=self.user.login_name)
 
     def _snapshot_kyc_payment_details(self, payroll):
         benefits = BenefitConsumption.objects.filter(

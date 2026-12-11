@@ -38,6 +38,11 @@
   payroll is created. Dates sent by the client are kept if they fall within the cycle (the start not
   before the cycle's start, the end not after the cycle's end, and the end not before the start);
   otherwise creation is rejected. A consolidated payroll takes its cycle's dates.
+- **json_ext.left_out**: The beneficiaries the payment plan's calculation did not pay, and why, as
+  `{"count": n, "items": [...]}`. A calculation reports them by returning `{"left_out": [...]}`; the
+  timesheet rule does, with the person or household, project and reason of each enrollment. The payroll
+  keeps the count and the first 1000 items (payroll lists read `json_ext`). Absent when nobody was left
+  out.
 
 ### PayrollBill
 - **payroll**: Foreign key to `Payroll`.
