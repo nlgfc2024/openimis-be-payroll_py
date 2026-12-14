@@ -228,3 +228,112 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
                 return BenefitAttachment.objects.filter(bill=related_instance)
             elif isinstance(related_instance, BenefitConsumption):
                 return BenefitAttachment.objects.filter(benefit=related_instance)
+
+    import logging
+
+    from kombu.exceptions import OperationalError as BrokerOperationalError
+    from opensearchpy.exceptions import OpenSearchException
+    from payroll.reporting import payment_fields
+
+    logger = logging.getLogger(__name__)
+
+    def _named():
+        return opensearch_fields.ObjectField(properties={
+            'code': opensearch_fields.KeywordField(), 'name': opensearch_fields.KeywordField(),
+        })
+
+    @registry.register_document
+    class PaymentDocument(BaseSyncDocument):
+        """A payment on a standard payroll, for the PWP reports: Phase, cycle, place, payee, amounts and whether
+        it was paid. Consolidated payrolls repeat their source payrolls' payments, so they are left out."""
+        DASHBOARD_NAME = 'Payments report'
+
+        benefit_plan = _named()
+        payment_plan = _named()
+        payment_cycle = opensearch_fields.ObjectField(properties={
+            'code': opensearch_fields.KeywordField(), 'name': opensearch_fields.KeywordField(),
+            'start_date': opensearch_fields.DateField(), 'end_date': opensearch_fields.DateField(),
+        })
+        payroll = opensearch_fields.ObjectField(properties={
+            'name': opensearch_fields.KeywordField(), 'status': opensearch_fields.KeywordField(),
+            'type': opensearch_fields.KeywordField(), 'district': _named(),
+            'date_created': opensearch_fields.DateField(),
+        })
+        location = opensearch_fields.ObjectField(properties={
+            'district': _named(), 'ta': _named(), 'gvh': _named(), 'village': _named(),
+        })
+        household = opensearch_fields.ObjectField(properties={
+            'code': opensearch_fields.KeywordField(), 'form_number': opensearch_fields.KeywordField(),
+        })
+        payee = opensearch_fields.ObjectField(properties={
+            'first_name': opensearch_fields.KeywordField(),
+            'last_name': opensearch_fields.KeywordField(),
+            'gender': opensearch_fields.KeywordField(),
+            'dob': opensearch_fields.DateField(),
+            'age': opensearch_fields.IntegerField(),
+            'age_group': opensearch_fields.KeywordField(),
+            'national_id': opensearch_fields.KeywordField(),
+            'has_kyc': opensearch_fields.BooleanField(),
+            'payment_provider_code': opensearch_fields.KeywordField(),
+        })
+        status = opensearch_fields.KeywordField()
+        paid = opensearch_fields.BooleanField()
+        payment_status = opensearch_fields.KeywordField()
+        amount = opensearch_fields.FloatField()
+        withdrawal_fee = opensearch_fields.FloatField()
+        amount_to_pay = opensearch_fields.FloatField()
+        provider = opensearch_fields.ObjectField(properties={
+            'code': opensearch_fields.KeywordField(), 'name': opensearch_fields.KeywordField(),
+            'type': opensearch_fields.KeywordField(),
+        })
+        date_due = opensearch_fields.DateField()
+
+        class Index:
+            name = 'payment'
+            settings = {'number_of_shards': 1, 'number_of_replicas': 0}
+            auto_refresh = True
+
+        class Django:
+            model = PayrollBenefitConsumption
+            related_models = [Payroll, BenefitConsumption]
+            fields = ['id']
+            queryset_pagination = 5000
+
+        def get_queryset(self, *args, **kwargs):
+            return super().get_queryset(*args, **kwargs).filter(
+                is_deleted=False, payroll__is_deleted=False, benefit__is_deleted=False,
+                payroll__payroll_type=Payroll.PayrollType.STANDARD,
+            ).select_related(
+                'payroll__payment_plan', 'payroll__payment_cycle', 'payroll__district',
+                'benefit__individual__location', 'benefit__withdrawal_provider',
+            )
+
+        def bulk(self, actions, using=None, from_celery=False, **kwargs):
+            try:
+                return super().bulk(actions, using=using, from_celery=from_celery, **kwargs)
+            except (BrokerOperationalError, OpenSearchException, ConnectionError, TimeoutError, OSError):
+                # Indexing must not roll back the database change
+                logger.warning("Unable to queue payment OpenSearch synchronization; the database change will "
+                               "still be committed.", exc_info=True)
+                return None
+
+        def get_instances_from_related(self, related_instance):
+            if isinstance(related_instance, Payroll):
+                return PayrollBenefitConsumption.objects.filter(payroll=related_instance)
+            if isinstance(related_instance, BenefitConsumption):
+                return PayrollBenefitConsumption.objects.filter(benefit=related_instance)
+
+        def _report_fields(self, instance):
+            # One computation per document, shared by the prepare_* methods
+            cached = getattr(instance, '_report_fields', None)
+            if cached is None:
+                cached = instance._report_fields = payment_fields(instance)
+            return cached
+
+    def _prepare(field):
+        return lambda self, instance: self._report_fields(instance)[field]
+
+    for _field in ('benefit_plan', 'payment_plan', 'payment_cycle', 'payroll', 'location', 'household', 'payee',
+                   'status', 'paid', 'payment_status', 'amount', 'withdrawal_fee', 'amount_to_pay', 'provider', 'date_due'):
+        setattr(PaymentDocument, f'prepare_{_field}', _prepare(_field))
+
