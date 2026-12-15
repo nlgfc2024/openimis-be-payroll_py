@@ -246,7 +246,7 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
     class PaymentDocument(BaseSyncDocument):
         """A payment on a standard payroll, for the PWP reports: Phase, cycle, place, payee, amounts and whether
         it was paid. Consolidated payrolls repeat their source payrolls' payments, so they are left out."""
-        DASHBOARD_NAME = 'Payments report'
+        DASHBOARD_NAME = 'Payment'
 
         benefit_plan = _named()
         payment_plan = _named()
@@ -266,13 +266,9 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
             'code': opensearch_fields.KeywordField(), 'form_number': opensearch_fields.KeywordField(),
         })
         payee = opensearch_fields.ObjectField(properties={
-            'first_name': opensearch_fields.KeywordField(),
-            'last_name': opensearch_fields.KeywordField(),
             'gender': opensearch_fields.KeywordField(),
-            'dob': opensearch_fields.DateField(),
             'age': opensearch_fields.IntegerField(),
             'age_group': opensearch_fields.KeywordField(),
-            'national_id': opensearch_fields.KeywordField(),
             'has_kyc': opensearch_fields.BooleanField(),
             'payment_provider_code': opensearch_fields.KeywordField(),
         })
