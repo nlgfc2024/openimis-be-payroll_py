@@ -11,9 +11,9 @@ from individual.models import Group, GroupIndividual, Individual
 from location.models import Location
 from payment_cycle.models import PaymentCycle
 from payroll.models import (
-    BenefitConsumption, BenefitConsumptionStatus, PaymentProvider, Payroll, PayrollBenefitConsumption,
+    BenefitConsumption, BenefitConsumptionStatus, PaymentProvider, Payroll, PayrollBenefitConsumption, PayrollStatus,
 )
-from payroll.reporting import payment_fields
+from payroll.reporting import payment_fields, payroll_fields
 from social_protection.models import BenefitPlan
 
 
@@ -80,3 +80,23 @@ class PaymentReportFieldsTest(TestCase):
 
         self.assertEqual((fields["paid"], fields["payment_status"]), (False, "Not paid"))
         self.assertEqual((fields["withdrawal_fee"], fields["amount_to_pay"]), (None, None))
+
+    def test_a_consolidated_payroll_is_a_district_wage_sheet(self):
+        Payroll.objects.filter(pk=self.payroll.pk).update(payroll_type=Payroll.PayrollType.CONSOLIDATED,
+                                                          status=PayrollStatus.APPROVE_FOR_PAYMENT)
+        self.payroll.refresh_from_db()
+
+        fields = payroll_fields(self.payroll)
+
+        self.assertEqual((fields["payroll_type"], fields["approved"]), ("CONSOLIDATED", True))
+        self.assertEqual(fields["benefit_plan"], {"code": "PAYPH", "name": "Payment phase"})
+        self.assertEqual(fields["location"]["district"], {"code": "PAY-R", "name": "Payment R"})
+        self.assertIsNone(fields["location"]["ta"])
+
+    def test_a_payroll_is_approved_until_reconciled_but_not_while_pending_or_rejected(self):
+        for status, approved in ((PayrollStatus.PENDING_APPROVAL, False), (PayrollStatus.REJECTED, False),
+                                 (PayrollStatus.RECONCILED, True)):
+            Payroll.objects.filter(pk=self.payroll.pk).update(status=status)
+            self.payroll.refresh_from_db()
+
+            self.assertEqual(payroll_fields(self.payroll)["approved"], approved, status)
