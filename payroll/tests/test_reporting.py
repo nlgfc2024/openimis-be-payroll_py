@@ -65,7 +65,8 @@ class PaymentReportFieldsTest(TestCase):
         self.assertEqual((fields["location"]["district"]["code"], fields["location"]["village"]["code"]),
                          ("PAY-R", "PAY-V"))
         self.assertEqual(fields["household"], {"code": "PAYHH", "form_number": "F-77"})
-        self.assertEqual((fields["payee"]["gender"], fields["payee"]["national_id"]), ("Female", "NID9"))
+        self.assertEqual(fields["payee"]["gender"], "Female")
+        self.assertFalse({"first_name", "last_name", "dob", "national_id"} & set(fields["payee"]))
         self.assertEqual((fields["paid"], fields["amount"], fields["withdrawal_fee"], fields["amount_to_pay"]),
                          (True, 50000.0, 1500.0, 51500.0))
         self.assertEqual(fields["provider"], {"code": "NBM", "name": "National Bank", "type": "BANK"})
