@@ -18,6 +18,12 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
     from contribution_plan.models import PaymentPlan
     from individual.models import Individual
     from invoice.models import Bill
+    from payroll.reporting import payroll_fields
+
+    def _code_and_name():
+        return opensearch_fields.ObjectField(properties={
+            'code': opensearch_fields.KeywordField(), 'name': opensearch_fields.KeywordField(),
+        })
 
     @registry.register_document
     class PayrollDocument(BaseSyncDocument):
@@ -33,10 +39,18 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
         })
         payment_cycle = opensearch_fields.ObjectField(properties={
             'code': opensearch_fields.KeywordField(),
+            'name': opensearch_fields.KeywordField(),
             'status': opensearch_fields.KeywordField(),
             'start_date': opensearch_fields.DateField(),
             'end_date': opensearch_fields.DateField(),
         })
+        # Report fields: Phase, type and district, as named in the other report indexes, so the same filters apply
+        benefit_plan = _code_and_name()
+        payroll_type = opensearch_fields.KeywordField()
+        location = opensearch_fields.ObjectField(properties={
+            level: _code_and_name() for level in ('district', 'ta', 'gvh', 'village')
+        })
+        approved = opensearch_fields.BooleanField()
 
         class Index:
             name = 'payroll'
@@ -54,11 +68,34 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
             related_models = [PaymentPlan, PaymentCycle]
             queryset_pagination = 5000
 
+        def get_queryset(self, *args, **kwargs):
+            return super().get_queryset(*args, **kwargs).filter(is_deleted=False).select_related(
+                'payment_plan', 'payment_cycle', 'district')
+
         def get_instances_from_related(self, related_instance):
             if isinstance(related_instance, PaymentPlan):
                 return Payroll.objects.filter(payment_plan=related_instance)
             elif isinstance(related_instance, PaymentCycle):
                 return Payroll.objects.filter(payment_cycle=related_instance)
+
+        def _report_fields(self, instance):
+            # One computation per document, shared by the prepare_* methods
+            cached = getattr(instance, '_report_fields', None)
+            if cached is None:
+                cached = instance._report_fields = payroll_fields(instance)
+            return cached
+
+        def prepare_benefit_plan(self, instance):
+            return self._report_fields(instance)['benefit_plan']
+
+        def prepare_payroll_type(self, instance):
+            return self._report_fields(instance)['payroll_type']
+
+        def prepare_location(self, instance):
+            return self._report_fields(instance)['location']
+
+        def prepare_approved(self, instance):
+            return self._report_fields(instance)['approved']
 
     @registry.register_document
     class BenefitConsumptionDocument(BaseSyncDocument):
