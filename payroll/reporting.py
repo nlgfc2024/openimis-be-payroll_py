@@ -4,10 +4,9 @@ documents.py so the rules can be tested.
 Location and payee rules come from social_protection.reporting, so payments group by place, gender and age
 the same way as the household enrolment index.
 """
-from django.apps import apps
 
 from individual.models import GroupIndividual
-from social_protection.reporting import location_levels, worker_fields
+from social_protection.reporting import household_form_number, location_levels, worker_fields
 
 from payroll.models import BenefitConsumptionStatus
 
@@ -25,14 +24,6 @@ def _household(individual):
     membership = (GroupIndividual.objects.filter(individual=individual, is_deleted=False, group__is_deleted=False)
                   .select_related("group__location").order_by("id").first())
     return membership.group if membership else None
-
-
-def _form_number(group, individual):
-    if group is None or not apps.is_installed("household_validation"):
-        return group.code if group else None
-    from household_validation.identity import get_household_form_number
-
-    return get_household_form_number(group, individual) or group.code
 
 
 def payment_fields(payroll_benefit):
@@ -59,7 +50,7 @@ def payment_fields(payroll_benefit):
             "district": _named(payroll.district), "date_created": payroll.date_created,
         },
         "location": location_levels(place),
-        "household": {"code": household.code, "form_number": _form_number(household, individual)}
+        "household": {"code": household.code, "form_number": household_form_number(household, individual)}
         if household else None,
         "payee": worker_fields(individual, on),
         "status": benefit.status,
