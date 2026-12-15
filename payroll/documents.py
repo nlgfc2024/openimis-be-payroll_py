@@ -232,7 +232,12 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
     import logging
 
     from kombu.exceptions import OperationalError as BrokerOperationalError
+    from django.db.models.signals import post_save
+    from django.dispatch import receiver
+    from django_opensearch_dsl.apps import DODConfig
     from opensearchpy.exceptions import OpenSearchException
+    from payroll.models import PayrollStatus
+    from payroll.report_sync import payroll_payments_reported, queue_payroll_payments
     from payroll.reporting import payment_fields
 
     logger = logging.getLogger(__name__)
@@ -245,7 +250,8 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
     @registry.register_document
     class PaymentDocument(BaseSyncDocument):
         """A payment on a standard payroll, for the PWP reports: Phase, cycle, place, payee, amounts and whether
-        it was paid. Consolidated payrolls repeat their source payrolls' payments, so they are left out."""
+        it was paid. Consolidated payrolls repeat their source payrolls' payments, and rejected payrolls are
+        regenerated, so both are left out. A payroll save rebuilds its payments in Celery (report_sync)."""
         DASHBOARD_NAME = 'Payment'
 
         benefit_plan = _named()
@@ -291,7 +297,7 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
 
         class Django:
             model = PayrollBenefitConsumption
-            related_models = [Payroll, BenefitConsumption]
+            related_models = [BenefitConsumption]
             fields = ['id']
             queryset_pagination = 5000
 
@@ -299,7 +305,7 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
             return super().get_queryset(*args, **kwargs).filter(
                 is_deleted=False, payroll__is_deleted=False, benefit__is_deleted=False,
                 payroll__payroll_type=Payroll.PayrollType.STANDARD,
-            ).select_related(
+            ).exclude(payroll__status=PayrollStatus.REJECTED).select_related(
                 'payroll__payment_plan', 'payroll__payment_cycle', 'payroll__district',
                 'benefit__individual__location', 'benefit__withdrawal_provider',
             )
@@ -313,9 +319,10 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
                                "still be committed.", exc_info=True)
                 return None
 
+        def should_index_object(self, obj):
+            return not obj.is_deleted and payroll_payments_reported(obj.payroll)
+
         def get_instances_from_related(self, related_instance):
-            if isinstance(related_instance, Payroll):
-                return PayrollBenefitConsumption.objects.filter(payroll=related_instance)
             if isinstance(related_instance, BenefitConsumption):
                 return PayrollBenefitConsumption.objects.filter(benefit=related_instance)
 
@@ -330,6 +337,11 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
         return lambda self, instance: self._report_fields(instance)[field]
 
     for _field in ('benefit_plan', 'payment_plan', 'payment_cycle', 'payroll', 'location', 'household', 'payee',
-                   'status', 'paid', 'payment_status', 'amount', 'withdrawal_fee', 'amount_to_pay', 'provider', 'date_due'):
+                   'status', 'paid', 'payment_status', 'amount', 'withdrawal_fee', 'amount_to_pay', 'provider',
+                   'date_due'):
         setattr(PaymentDocument, f'prepare_{_field}', _prepare(_field))
 
+    @receiver(post_save, sender=Payroll, dispatch_uid='payroll_report_payments')
+    def queue_report_payments(sender, instance, **kwargs):
+        if DODConfig.autosync_enabled() and instance.payroll_type == Payroll.PayrollType.STANDARD:
+            queue_payroll_payments(instance)
