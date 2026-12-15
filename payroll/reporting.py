@@ -8,7 +8,10 @@ the same way as the household enrolment index.
 from individual.models import GroupIndividual
 from social_protection.reporting import household_form_number, location_levels, worker_fields
 
-from payroll.models import BenefitConsumptionStatus
+from payroll.models import BenefitConsumptionStatus, PayrollStatus
+
+# A payroll counts as approved once approved for payment, and stays so when reconciled
+APPROVED_PAYROLL_STATUSES = (PayrollStatus.APPROVE_FOR_PAYMENT, PayrollStatus.RECONCILED)
 
 
 def _named(item):
@@ -65,4 +68,16 @@ def payment_fields(payroll_benefit):
             "type": benefit.withdrawal_provider.provider_type,
         } if benefit.withdrawal_provider_id else None,
         "date_due": benefit.date_due,
+    }
+
+
+def payroll_fields(payroll):
+    """Report fields of a payroll. On PWP the consolidated payrolls are the district wage sheets: submitted when
+    created, approved once approved for payment."""
+    plan = payroll.payment_plan
+    return {
+        "benefit_plan": _named(plan.benefit_plan) if plan else None,
+        "payroll_type": payroll.payroll_type,
+        "location": location_levels(payroll.district),
+        "approved": payroll.status in APPROVED_PAYROLL_STATUSES,
     }
