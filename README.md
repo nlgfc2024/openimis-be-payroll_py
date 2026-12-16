@@ -42,7 +42,8 @@
   `{"count": n, "items": [...]}`. A calculation reports them by returning `{"left_out": [...]}`; the
   timesheet rule does, with the person or household, project and reason of each enrollment. The payroll
   keeps the count and the first 1000 items (payroll lists read `json_ext`). Absent when nobody was left
-  out.
+  out. Only the calculation sets it: a `left_out` sent when a payroll is created is dropped, so a payroll
+  created from failed invoices doesn't keep its source's list.
 
 ### PayrollBill
 - **payroll**: Foreign key to `Payroll`.

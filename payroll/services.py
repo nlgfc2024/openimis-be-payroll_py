@@ -384,6 +384,7 @@ class PayrollService(BaseService):
         try:
             with transaction.atomic():
                 obj_data = self._adjust_create_payload(obj_data)
+                self._drop_left_out(obj_data)
                 from_failed_invoices_payroll_id = obj_data.pop("from_failed_invoices_payroll_id", None)
                 payment_plan = self._get_payment_plan(obj_data)
                 payment_cycle = self._get_payment_cycle(obj_data)
@@ -1121,6 +1122,15 @@ class PayrollService(BaseService):
             if context is not None:
                 _benefit_generation_context.reset(context)
         self._record_left_out(payroll, result)
+
+    @staticmethod
+    def _drop_left_out(obj_data):
+        """Only _record_left_out writes json_ext["left_out"]. A payroll created from
+        failed invoices starts as a copy of its source, json_ext included, and must
+        not keep the source's list of who was left out."""
+        json_ext = obj_data.get("json_ext")
+        if isinstance(json_ext, dict) and LEFT_OUT_KEY in json_ext:
+            obj_data["json_ext"] = {key: value for key, value in json_ext.items() if key != LEFT_OUT_KEY}
 
     def _record_left_out(self, payroll, result):
         """Keep on the payroll the beneficiaries its calculation left out, and why.
