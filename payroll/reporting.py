@@ -5,7 +5,10 @@ Location and payee rules come from social_protection.reporting, so payments grou
 the same way as the household enrolment index.
 """
 
+from django.db.models import Exists, OuterRef
+
 from individual.models import GroupIndividual
+from social_protection.models import GroupBeneficiary
 from social_protection.reporting import household_form_number, location_levels, worker_fields
 
 from payroll.models import BenefitConsumptionStatus, PayrollStatus
@@ -22,10 +25,13 @@ def _number(value):
     return float(value) if value is not None else None
 
 
-def _household(individual):
-    """The payee's household (active membership), for its place and form number; None for individual phases."""
+def _household(individual, benefit_plan_id):
+    """The payee's household for its place and form number: the one enrolled in the payroll's Phase, else the
+    first active membership; None for individual phases."""
+    enrolled = GroupBeneficiary.objects.filter(group=OuterRef("group"), benefit_plan_id=benefit_plan_id,
+                                               is_deleted=False)
     membership = (GroupIndividual.objects.filter(individual=individual, is_deleted=False, group__is_deleted=False)
-                  .select_related("group__location").order_by("id").first())
+                  .select_related("group__location").order_by(Exists(enrolled).desc(), "id").first())
     return membership.group if membership else None
 
 
@@ -37,7 +43,7 @@ def payment_fields(payroll_benefit):
     plan = payroll.payment_plan
     cycle = payroll.payment_cycle
     individual = benefit.individual
-    household = _household(individual)
+    household = _household(individual, plan.benefit_plan_id if plan else None)
     place = (household.location if household else None) or individual.location
     on = payroll.date_created.date() if payroll.date_created else None
     amount, fee = _number(benefit.amount), _number(benefit.withdrawal_fee)
