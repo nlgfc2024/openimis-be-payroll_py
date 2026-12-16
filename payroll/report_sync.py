@@ -12,12 +12,19 @@ logger = logging.getLogger(__name__)
 DELETE_CHUNK = 10000
 
 
+def payroll_reported(payroll):
+    """A payroll is reported unless it was rejected or deleted, so a regenerated one isn't counted twice."""
+    return payroll is not None and not payroll.is_deleted and payroll.status != PayrollStatus.REJECTED
+
+
+def payroll_report_action(payroll, action):
+    """A payroll rejected or deleted on save is removed from the index, not left as it was."""
+    return 'delete' if action == 'index' and not payroll_reported(payroll) else action
+
+
 def payroll_payments_reported(payroll):
-    """Payments of a standard payroll are reported unless it was rejected or deleted, so a regenerated payroll
-    doesn't count them twice. Consolidated payrolls repeat their source payrolls' payments."""
-    return (payroll is not None and not payroll.is_deleted
-            and payroll.payroll_type == Payroll.PayrollType.STANDARD
-            and payroll.status != PayrollStatus.REJECTED)
+    """Payments of a reported standard payroll. Consolidated payrolls repeat their source payrolls' payments."""
+    return payroll_reported(payroll) and payroll.payroll_type == Payroll.PayrollType.STANDARD
 
 
 def queue_payroll_payments(payroll):
