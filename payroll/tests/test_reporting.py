@@ -14,7 +14,7 @@ from payroll.models import (
     BenefitConsumption, BenefitConsumptionStatus, PaymentProvider, Payroll, PayrollBenefitConsumption, PayrollStatus,
 )
 from payroll.reporting import payment_fields, payroll_fields
-from social_protection.models import BenefitPlan
+from social_protection.models import BenefitPlan, BeneficiaryStatus, GroupBeneficiary
 
 
 class PaymentReportFieldsTest(TestCase):
@@ -25,7 +25,7 @@ class PaymentReportFieldsTest(TestCase):
         for location_type in ["R", "D", "W", "V"]:
             location = Location.objects.create(type=location_type, code=f"PAY-{location_type}",
                                                name=f"Payment {location_type}", parent=location, audit_user_id=-1)
-        phase = BenefitPlan(code="PAYPH", name="Payment phase", type="GROUP")
+        phase = cls.phase = BenefitPlan(code="PAYPH", name="Payment phase", type="GROUP")
         phase.save(user=cls.user)
         plan = PaymentPlan(code="PAY-PP", name="Payment plan", periodicity=1, calculation=uuid4(),
                            benefit_plan_type=ContentType.objects.get_for_model(BenefitPlan),
@@ -70,6 +70,14 @@ class PaymentReportFieldsTest(TestCase):
         self.assertEqual((fields["paid"], fields["amount"], fields["withdrawal_fee"], fields["amount_to_pay"]),
                          (True, 50000.0, 1500.0, 51500.0))
         self.assertEqual(fields["provider"], {"code": "NBM", "name": "National Bank", "type": "BANK"})
+
+    def test_the_household_is_the_one_enrolled_in_the_payroll_phase(self):
+        enrolled = Group(code="PHASEHH", location=self.payee.location)
+        enrolled.save(user=self.user)
+        GroupIndividual(group=enrolled, individual=self.payee).save(user=self.user)
+        GroupBeneficiary(group=enrolled, benefit_plan=self.phase, status=BeneficiaryStatus.ACTIVE).save(user=self.user)
+
+        self.assertEqual(payment_fields(self.payment)["household"]["code"], "PHASEHH")
 
     def test_a_payment_not_reconciled_is_not_paid(self):
         BenefitConsumption.objects.filter(pk=self.benefit.pk).update(status=BenefitConsumptionStatus.ACCEPTED,
