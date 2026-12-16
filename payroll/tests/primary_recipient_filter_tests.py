@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.core.exceptions import ValidationError
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
 from payroll.apps import PayrollConfig
 from payroll.services import CsvReconciliationService, PayrollService
@@ -286,3 +286,39 @@ class LeftOutRecordTests(SimpleTestCase):
                 payroll = self.generate(result, {"filter_criteria": {}})
                 self.assertEqual(payroll.json_ext, {"filter_criteria": {}})
                 payroll.save.assert_not_called()
+
+
+class FailedInvoicesPayrollLeftOutTests(TestCase):
+    """A payroll created from failed invoices starts as a copy of its source, json_ext
+    included, but must not keep the source's list of who was left out."""
+
+    def test_the_source_left_out_list_is_not_copied(self):
+        payroll = MagicMock(id="new-payroll-id")
+        json_ext = {
+            "filter_criteria": {"project_ids": ["p"]},
+            "left_out": {"count": 1, "items": [{"enrollment_id": "e1"}]},
+        }
+        service = PayrollService(SimpleNamespace(id="user-id", login_name="officer"))
+        with patch.multiple(
+            PayrollService,
+            _get_payment_plan=MagicMock(),
+            _get_payment_cycle=MagicMock(),
+            _apply_payment_cycle_dates=MagicMock(),
+            _get_project_names=MagicMock(return_value=[]),
+            _get_dates_parameter=MagicMock(return_value=(None, None)),
+            _save_payroll=MagicMock(return_value=(payroll, {"success": True})),
+            _generate_benefits=MagicMock(),
+            _move_benefit_consumptions=MagicMock(),
+            create_accept_payroll_task=MagicMock(),
+        ):
+            result = service.create({
+                "name": "Recovered payroll",
+                "json_ext": json_ext,
+                "from_failed_invoices_payroll_id": "source-payroll-id",
+            })
+
+            self.assertEqual(result, {"success": True})
+            saved = PayrollService._save_payroll.call_args.args[0]
+            self.assertEqual(saved["json_ext"], {"filter_criteria": {"project_ids": ["p"]}})
+            PayrollService._move_benefit_consumptions.assert_called_once_with(payroll, "source-payroll-id")
+            PayrollService._generate_benefits.assert_not_called()
