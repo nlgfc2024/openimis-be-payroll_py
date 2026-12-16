@@ -19,6 +19,7 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
     from individual.models import Individual
     from invoice.models import Bill
     from payroll.reporting import payroll_fields
+    from payroll.report_sync import payroll_report_action
 
     def _code_and_name():
         return opensearch_fields.ObjectField(properties={
@@ -69,8 +70,17 @@ if 'opensearch_reports' in apps.app_configs and not is_unit_test_env:
             queryset_pagination = 5000
 
         def get_queryset(self, *args, **kwargs):
-            return super().get_queryset(*args, **kwargs).filter(is_deleted=False).select_related(
-                'payment_plan', 'payment_cycle', 'district')
+            return super().get_queryset(*args, **kwargs).filter(is_deleted=False).exclude(
+                status=PayrollStatus.REJECTED).select_related('payment_plan', 'payment_cycle', 'district')
+
+        def _get_actions(self, object_list, action):
+            for payroll in object_list:
+                yield from super()._get_actions([payroll], payroll_report_action(payroll, action))
+
+        def bulk(self, actions, using=None, from_celery=False, **kwargs):
+            # Removing a payroll that was never indexed isn't an error
+            kwargs.setdefault('ignore_status', (404,))
+            return super().bulk(actions, using=using, from_celery=from_celery, **kwargs)
 
         def get_instances_from_related(self, related_instance):
             if isinstance(related_instance, PaymentPlan):
