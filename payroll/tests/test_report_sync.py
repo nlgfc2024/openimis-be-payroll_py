@@ -7,7 +7,9 @@ from django.test import TestCase
 from core.test_helpers import create_test_interactive_user
 from individual.models import Individual
 from payroll.models import BenefitConsumption, Payroll, PayrollBenefitConsumption, PayrollStatus
-from payroll.report_sync import payroll_payments_reported, queue_payroll_payments, sync_payroll_payments
+from payroll.report_sync import (
+    payroll_payments_reported, payroll_report_action, queue_payroll_payments, sync_payroll_payments,
+)
 
 
 class PayrollReportSyncTest(TestCase):
@@ -37,6 +39,14 @@ class PayrollReportSyncTest(TestCase):
         self.assertFalse(payroll_payments_reported(Payroll(is_deleted=True)))
         self.assertFalse(payroll_payments_reported(Payroll(payroll_type=Payroll.PayrollType.CONSOLIDATED)))
         self.assertFalse(payroll_payments_reported(None))
+
+    def test_rejected_and_deleted_wage_sheets_are_removed_on_save(self):
+        consolidated = Payroll.PayrollType.CONSOLIDATED
+        self.assertEqual(payroll_report_action(Payroll(payroll_type=consolidated), 'index'), 'index')
+        self.assertEqual(payroll_report_action(
+            Payroll(payroll_type=consolidated, status=PayrollStatus.REJECTED), 'index'), 'delete')
+        self.assertEqual(payroll_report_action(Payroll(payroll_type=consolidated, is_deleted=True), 'index'), 'delete')
+        self.assertEqual(payroll_report_action(Payroll(status=PayrollStatus.REJECTED), 'delete'), 'delete')
 
     def test_a_reported_payroll_is_indexed_in_the_worker(self):
         document = self._document()
