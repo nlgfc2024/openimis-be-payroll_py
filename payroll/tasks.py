@@ -55,3 +55,14 @@ def send_request_to_reconcile(payroll_id, user_id):
     if benefits_to_reconcile:
         strategy.reconcile_benefit_consumption(benefits_to_reconcile, user)
     strategy.change_status_of_payroll(payroll, PayrollStatus.RECONCILED, user)
+
+
+@shared_task
+def index_payroll_payments(payroll_id):
+    """Rebuild the payment report documents of a payroll, or remove them when its payments aren't reported."""
+    from payroll import documents
+    from payroll.report_sync import sync_payroll_payments
+
+    document_class = getattr(documents, 'PaymentDocument', None)
+    if document_class is not None:
+        sync_payroll_payments(payroll_id, document_class())
